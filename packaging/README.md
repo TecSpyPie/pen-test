@@ -49,9 +49,9 @@ pentoolkit start
 - The exe excludes the `zimzilla` package to stay lean. `--zimzilla` still writes
   findings into `%ZIMZILLA_HOME%\hunts\<slug>\` using the fallback slug, which
   matches ZimZilla's own `scope_slug` for ordinary host/domain targets.
-- The distributed build currently has a self-signed development certificate,
-  which Windows does not trust by default. For public distribution, sign both
-  exes with a trusted Authenticode certificate and timestamp the signatures.
+- The distributed build is unsigned. Windows may display SmartScreen or
+  publisher warnings. For public distribution, sign the exes with a trusted
+  Authenticode certificate and timestamp the signatures.
 - Entry point: `packaging\pentoolkit_entry.py` -> `pentoolkit.cli:main`.
 
 ## Icon
