@@ -34,6 +34,7 @@ class Finding:
     status: str = "Open"
     priority: str = ""
     score: float = 0.0
+    source: str = ""
 
     def __post_init__(self):
         if self.severity not in SEVERITIES:
@@ -90,6 +91,7 @@ class Report:
                 f"- **Priority:** {f.priority or '-'}",
                 f"- **Confidence:** {f.confidence}",
                 f"- **Status:** {f.status}",
+                f"- **Source:** {f.source or '-'}",
                 f"- **Asset:** {f.asset or '-'}",
                 f"- **Endpoint:** {f.endpoint or '-'}",
                 f"- **Parameter:** {f.parameter or '-'}",
@@ -137,6 +139,7 @@ class Report:
                 <h3>{html.escape(f.id)}: {html.escape(f.title)}</h3>
               </div>
               <p class="meta">Priority: {html.escape(f.priority or '-')} &middot; Confidence: {html.escape(f.confidence)} &middot;
+                 Source: {html.escape(f.source or '-')} &middot;
                  Asset: {html.escape(f.asset or '-')} &middot;
                  Endpoint: {html.escape(f.endpoint or '-')} &middot;
                  Category: {html.escape(f.category or '-')}</p>

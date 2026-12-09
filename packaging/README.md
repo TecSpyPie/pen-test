@@ -21,6 +21,13 @@ separate install; the app does not bundle or install it. Firewall monitoring
 does not enable or change firewall logging; see the [Windows logging guide](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/configure-logging).
 From a new PowerShell window, run `pentoolkit start` for the guided CLI flow.
 
+The **Projects** page saves scope and imported results locally. It can import
+Nmap XML and OWASP ZAP JSON/XML reports without contacting targets, deduplicate
+matching findings, and export one HTML report with assets, ports, findings, and
+import history. Imports retain only the exact saved host or addresses within a
+declared CIDR; off-scope records are counted and skipped. Raw ZAP
+request/response evidence is not retained.
+
 ## Rebuild from source
 
 Prereqs (one-time): `python -m pip install pyinstaller` and Inno Setup 6

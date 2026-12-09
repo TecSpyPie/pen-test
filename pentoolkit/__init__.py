@@ -5,4 +5,4 @@ offline log analysis, reporting, and CTF helpers.
 Point it only at systems you are authorized to test.
 """
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"

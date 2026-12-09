@@ -18,12 +18,24 @@ On Windows, after installing the setup exe, open a new PowerShell window and run
 arguments shows the quick-start commands and help.
 
 The installer also adds a desktop app with a dashboard, target-type and request
-options, buttons for each toolkit command, a local log alert monitor, and an
-offline CTF lab. Launch **PenTestToolkit Desktop** from the Start Menu. The Toolbox
+options, buttons for each toolkit command, saved assessment projects, a local log
+alert monitor, and an offline CTF lab. Launch **PenTestToolkit Desktop** from the Start Menu. The Toolbox
 can also analyze a local network/DNS events CSV for possible beaconing and DNS
 anomalies, entirely offline.
 The target selector supports domains, IPv4, and IPv6; choose HTTP or HTTPS,
 page cap, request delay, and timeout before running a tool.
+
+### Assessment projects
+
+Open **Projects** in the desktop app to save an authorized scope locally, then
+import Nmap XML or OWASP ZAP JSON/XML reports. Imports are parsed offline, capped
+at 25 MB, and do not run scans or contact targets. Records are kept only when
+their host exactly matches the saved scope or their IP falls within its declared
+CIDR; off-scope records are counted and skipped. Nmap host/port inventory and
+ZAP findings are combined in one project; duplicate findings are merged by
+title, asset, endpoint, and parameter. Raw ZAP request/response evidence is not
+copied into the project. Export a combined HTML report for findings, assets,
+ports, import history, and source attribution.
 
 Global options: `--rate <sec>` (min delay between requests, default 0.5),
 `--timeout <sec>`, `--insecure` (skip TLS verification for hosts with broken chains).

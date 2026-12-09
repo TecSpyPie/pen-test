@@ -14,10 +14,11 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from . import __version__, assess as assess_mod, ctf as ctf_mod, defense
 from . import discovery, jsanalysis, logmonitor, params as params_mod, recon, scanner
+from . import workspace as workspace_mod
 from .crawler import Crawler
 from .correlation import FirewallCorrelator
 from .http import HttpClient
@@ -54,6 +55,9 @@ class PentoolkitApp:
         self.running = False
         self.last_report: str | None = None
         self.last_assessment: dict | None = None
+        self.current_project_id: str | None = None
+        self.current_project: dict | None = None
+        self.project_busy = False
         self.active_page = "Overview"
         self.status = tk.StringVar(value="Ready · assessment results stay on this computer")
         self.target_var = tk.StringVar()
@@ -155,7 +159,7 @@ class PentoolkitApp:
                  fg=PALETTE["muted"], font=("Segoe UI", 8, "bold")).pack(
                      anchor="w", padx=22, pady=(0, 8))
         self.nav_buttons: dict[str, tk.Button] = {}
-        for name, icon in (("Overview", "◈"), ("Toolbox", "▦"),
+        for name, icon in (("Overview", "◈"), ("Projects", "▣"), ("Toolbox", "▦"),
                            ("Attack Monitor", "◉"), ("CTF Lab", "⌘"), ("Guide", "≡")):
             button = tk.Button(
                 self.sidebar, text=f"  {icon}   {name}", anchor="w", relief="flat",
@@ -237,6 +241,8 @@ class PentoolkitApp:
             child.destroy()
         if name == "Overview":
             self._show_overview()
+        elif name == "Projects":
+            self._show_projects()
         elif name == "Toolbox":
             self._show_tools()
         elif name == "Attack Monitor":
@@ -359,6 +365,296 @@ class PentoolkitApp:
         )
         if path:
             self.report_var.set(path)
+
+    def _show_projects(self) -> None:
+        heading = tk.Frame(self.body, bg=PALETTE["bg"])
+        heading.pack(fill="x", pady=(2, 12))
+        self._label(heading, "Assessment projects", size=22, bold=True,
+                    bg=PALETTE["bg"]).pack(anchor="w")
+        tk.Label(heading,
+                 text="Keep authorized scope and results together. Imports stay offline and are filtered to the saved host or IP range.",
+                 bg=PALETTE["bg"], fg=PALETTE["muted"], font=("Segoe UI", 10)).pack(anchor="w", pady=(4, 0))
+
+        actions = tk.Frame(self.body, bg=PALETTE["bg"])
+        actions.pack(fill="x", pady=(0, 10))
+        self._button(actions, "＋ New project", self._create_project).pack(side="left")
+        self.project_nmap_button = self._button(actions, "Import Nmap XML…",
+                                                lambda: self._choose_project_import("nmap"))
+        self.project_nmap_button.pack(side="left", padx=(8, 0))
+        self.project_zap_button = self._button(actions, "Import ZAP report…",
+                                               lambda: self._choose_project_import("zap"))
+        self.project_zap_button.pack(side="left", padx=(8, 0))
+        self.project_add_assessment_button = self._button(
+            actions, "Save latest assessment", self._add_latest_assessment)
+        self.project_add_assessment_button.pack(side="left", padx=(8, 0))
+        self.project_add_assessment_button.configure(
+            state="normal" if self.last_assessment else "disabled")
+        self._button(actions, "Export combined report…", self._export_project_report,
+                     primary=True).pack(side="right")
+        self._set_project_import_busy(self.project_busy)
+
+        content = tk.Frame(self.body, bg=PALETTE["bg"])
+        content.pack(fill="both", expand=True)
+        left = self._card(content)
+        left.pack(side="left", fill="y", padx=(0, 10))
+        left.configure(width=285)
+        left.pack_propagate(False)
+        self._label(left, "SAVED PROJECTS", size=8, color=PALETTE["accent"], bold=True).pack(
+            anchor="w", padx=14, pady=(13, 8))
+        self.projects_tree = ttk.Treeview(left, columns=("target",),
+                                          show="tree headings", height=15)
+        self.projects_tree.heading("#0", text="PROJECT")
+        self.projects_tree.heading("target", text="SCOPE")
+        self.projects_tree.column("#0", width=145, anchor="w")
+        self.projects_tree.column("target", width=125, anchor="w")
+        self.projects_tree.pack(fill="both", expand=True, padx=8, pady=(0, 10))
+        self.projects_tree.bind("<<TreeviewSelect>>", self._project_selected)
+
+        right = self._card(content)
+        right.pack(side="left", fill="both", expand=True)
+        self.project_heading_label = self._label(right, "Select or create a project", size=13, bold=True)
+        self.project_heading_label.pack(anchor="w", padx=15, pady=(13, 2))
+        self.project_summary_label = self._label(
+            right, "Projects are stored locally. Nmap XML and ZAP JSON/XML imports do not contact targets.",
+            size=9, color=PALETTE["muted"])
+        self.project_summary_label.pack(anchor="w", padx=15, pady=(0, 10))
+        self.project_tabs = ttk.Notebook(right)
+        self.project_tabs.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+        assets_tab = tk.Frame(self.project_tabs, bg=PALETTE["card"])
+        findings_tab = tk.Frame(self.project_tabs, bg=PALETTE["card"])
+        imports_tab = tk.Frame(self.project_tabs, bg=PALETTE["card"])
+        self.project_tabs.add(assets_tab, text="Assets")
+        self.project_tabs.add(findings_tab, text="Findings")
+        self.project_tabs.add(imports_tab, text="Imports")
+
+        self.project_assets_tree = ttk.Treeview(
+            assets_tab, columns=("hostnames", "state", "ports"), show="tree headings", height=12)
+        for column, title, width in (("#0", "ADDRESS", 125), ("hostnames", "HOSTNAMES", 125),
+                                     ("state", "STATE", 65), ("ports", "PORTS / SERVICES", 230)):
+            self.project_assets_tree.heading(column, text=title)
+            self.project_assets_tree.column(column, width=width, anchor="w")
+        self.project_assets_tree.pack(fill="both", expand=True, padx=8, pady=8)
+
+        self.project_findings_tree = ttk.Treeview(
+            findings_tab, columns=("priority", "severity", "title", "endpoint", "source"),
+            show="headings", height=12)
+        for column, title, width in (("priority", "PRIORITY", 55), ("severity", "SEVERITY", 75),
+                                     ("title", "FINDING", 145), ("endpoint", "ENDPOINT", 160),
+                                     ("source", "SOURCE", 120)):
+            self.project_findings_tree.heading(column, text=title)
+            self.project_findings_tree.column(column, width=width, anchor="w")
+        self.project_findings_tree.pack(fill="both", expand=True, padx=8, pady=8)
+
+        self.project_imports_tree = ttk.Treeview(
+            imports_tab, columns=("format", "file", "added", "duplicates", "skipped", "imported"),
+            show="headings", height=12)
+        for column, title, width in (("format", "FORMAT", 85), ("file", "FILE", 145),
+                                     ("added", "ADDED", 68), ("duplicates", "DEDUPED", 60),
+                                     ("skipped", "SKIPPED", 60), ("imported", "IMPORTED", 115)):
+            self.project_imports_tree.heading(column, text=title)
+            self.project_imports_tree.column(column, width=width, anchor="w")
+        self.project_imports_tree.pack(fill="both", expand=True, padx=8, pady=8)
+        self._refresh_project_list(self.current_project_id)
+
+    def _refresh_project_list(self, select_id: str | None = None) -> None:
+        if not hasattr(self, "projects_tree") or not self.projects_tree.winfo_exists():
+            return
+        for item in self.projects_tree.get_children():
+            self.projects_tree.delete(item)
+        projects = workspace_mod.list_projects()
+        for project in projects:
+            self.projects_tree.insert(
+                "", "end", iid=project["id"], text=project.get("name", "Untitled"),
+                values=(project.get("target", ""),))
+        candidate = select_id if select_id in {p["id"] for p in projects} else (
+            projects[0]["id"] if projects else None)
+        if candidate:
+            self.projects_tree.selection_set(candidate)
+            self.projects_tree.focus(candidate)
+            self.current_project_id = candidate
+            self._load_selected_project(candidate)
+        else:
+            self.current_project_id = None
+            self.current_project = None
+            self._render_project_details()
+
+    def _project_selected(self, _event=None) -> None:
+        selection = self.projects_tree.selection()
+        if selection:
+            self._load_selected_project(selection[0])
+
+    def _load_selected_project(self, project_id: str) -> None:
+        try:
+            self.current_project = workspace_mod.load_project(project_id)
+            self.current_project_id = project_id
+            self._render_project_details()
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            self.current_project = None
+            self.current_project_id = None
+            self.status.set("Could not open saved project")
+            messagebox.showerror("Could not open project", str(exc))
+
+    def _render_project_details(self) -> None:
+        for name in ("project_assets_tree", "project_findings_tree", "project_imports_tree"):
+            tree = getattr(self, name, None)
+            if tree is not None and tree.winfo_exists():
+                for item in tree.get_children():
+                    tree.delete(item)
+        project = self.current_project
+        if not project:
+            if hasattr(self, "project_heading_label") and self.project_heading_label.winfo_exists():
+                self.project_heading_label.configure(text="Select or create a project")
+                self.project_summary_label.configure(
+                    text="Projects are stored locally. Nmap XML and ZAP JSON/XML imports do not contact targets.")
+            return
+        assets = project.get("assets", [])
+        findings = project.get("findings", [])
+        imports = project.get("imports", [])
+        self.project_heading_label.configure(text=project.get("name", "Untitled project"))
+        self.project_summary_label.configure(
+            text=f"{project.get('target', '')}  ·  {len(assets)} asset(s)  ·  "
+                 f"{len(findings)} finding(s)  ·  {len(imports)} import(s)")
+        for asset in assets[:2000]:
+            port_labels = []
+            for port in asset.get("ports", [])[:30]:
+                label = f"{port.get('port', '?')}/{port.get('protocol', '?')}"
+                service = " ".join(v for v in (port.get("service", ""), port.get("product", "")) if v)
+                port_labels.append(label + (f" {service}" if service else ""))
+            self.project_assets_tree.insert(
+                "", "end", text=asset.get("address", ""),
+                values=(", ".join(asset.get("hostnames", [])), asset.get("state", "unknown"),
+                        ", ".join(port_labels)))
+        if len(assets) > 2000:
+            self.status.set(f"Showing 2,000 of {len(assets)} assets; the full set remains in the report")
+        for item in findings[:3000]:
+            try:
+                finding = Finding(**{k: v for k, v in item.items()
+                                     if k in Finding.__dataclass_fields__})
+            except (TypeError, ValueError):
+                continue
+            self.project_findings_tree.insert(
+                "", "end", values=(finding.priority or "—", finding.severity,
+                                   finding.title, finding.endpoint, finding.source))
+        for item in imports:
+            self.project_imports_tree.insert(
+                "", "end", values=(item.get("format", ""), item.get("file", ""),
+                                   item.get("findings_added", 0),
+                                   item.get("findings_deduplicated", 0),
+                                   item.get("assets_excluded", 0) + item.get("findings_excluded", 0),
+                                   item.get("imported_at", "")[:16].replace("T", " ")))
+
+    def _create_project(self) -> None:
+        initial_target = self.target_var.get().strip()
+        name = simpledialog.askstring(
+            "New project", "Project name:", initialvalue=initial_target or "Authorized assessment",
+            parent=self.root)
+        if not name:
+            return
+        target = simpledialog.askstring(
+            "Project scope", "Target or scope label:", initialvalue=initial_target,
+            parent=self.root)
+        if not target:
+            return
+        try:
+            project = workspace_mod.create_project(name, target)
+            self.current_project_id = project["id"]
+            self.current_project = project
+            self._refresh_project_list(project["id"])
+            self.status.set(f"Project saved locally · {project['name']}")
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Could not create project", str(exc))
+
+    def _add_latest_assessment(self) -> None:
+        assessment = self.last_assessment
+        if not assessment:
+            messagebox.showinfo("No assessment yet", "Run an assessment first, then save it to a project.")
+            return
+        try:
+            if not self.current_project_id:
+                target = assessment.get("target", "")
+                name = workspace_mod.asset_host(target) or target
+                project = workspace_mod.create_project(name, target)
+                self.current_project_id = project["id"]
+            elif not workspace_mod.scope_matches(
+                    (self.current_project or {}).get("target", ""), assessment.get("target", "")):
+                messagebox.showwarning(
+                    "Scope does not match",
+                    "The latest assessment target is outside the selected project's saved scope. "
+                    "Create a project for that target or select a matching project.")
+                return
+            project, result = workspace_mod.add_assessment(self.current_project_id, assessment)
+            self.current_project = project
+            self._refresh_project_list(project["id"])
+            self.status.set(
+                f"Assessment saved · {result['findings_added']} new finding(s), "
+                f"{result['findings_deduplicated']} duplicate(s) merged")
+        except (OSError, ValueError, KeyError) as exc:
+            messagebox.showerror("Could not save assessment", str(exc))
+
+    def _choose_project_import(self, kind: str) -> None:
+        if not self.current_project_id:
+            messagebox.showinfo("Select a project", "Create or select a project before importing a report.")
+            return
+        if kind == "nmap":
+            path = filedialog.askopenfilename(
+                title="Import Nmap XML", filetypes=(("Nmap XML", "*.xml"), ("All files", "*.*")))
+            actual_kind = "nmap"
+        else:
+            path = filedialog.askopenfilename(
+                title="Import OWASP ZAP report",
+                filetypes=(("ZAP JSON or XML", "*.json *.xml"), ("JSON", "*.json"),
+                           ("XML", "*.xml"), ("All files", "*.*")))
+            actual_kind = "zap-json" if Path(path).suffix.lower() == ".json" else "zap-xml"
+        if not path:
+            return
+        self.project_busy = True
+        self._set_project_import_busy(True)
+        self.status.set("Importing local report · no network requests are made")
+        threading.Thread(target=self._project_import_worker,
+                          args=(self.current_project_id, actual_kind, path), daemon=True).start()
+
+    def _project_import_worker(self, project_id: str, kind: str, path: str) -> None:
+        try:
+            project, result = workspace_mod.import_file(project_id, kind, path)
+            self.events.put(("project_import_complete", project_id, project, result))
+        except Exception as exc:
+            self.events.put(("project_import_error", project_id, str(exc)))
+
+    def _set_project_import_busy(self, busy: bool) -> None:
+        state = "disabled" if busy else "normal"
+        for name in ("project_nmap_button", "project_zap_button"):
+            button = getattr(self, name, None)
+            if button is not None and button.winfo_exists():
+                button.configure(state=state)
+        save_button = getattr(self, "project_add_assessment_button", None)
+        if save_button is not None and save_button.winfo_exists():
+            save_button.configure(state="normal" if self.last_assessment and not busy else "disabled")
+
+    def _export_project_report(self) -> None:
+        if not self.current_project:
+            messagebox.showinfo("Select a project", "Create or select a project first.")
+            return
+        path = filedialog.asksaveasfilename(
+            title="Export combined project report", defaultextension=".html",
+            initialfile="pentesttoolkit-project-report.html",
+            filetypes=(("HTML report", "*.html"), ("All files", "*.*")))
+        if not path:
+            return
+        try:
+            destination = Path(path)
+            if destination.suffix.lower() != ".html":
+                destination = destination.with_suffix(".html")
+            destination.write_text(workspace_mod.render_project_html(self.current_project), encoding="utf-8")
+            self.last_report = str(destination.resolve())
+            self.status.set(f"Combined report saved · {destination}")
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Could not export project report", str(exc))
+            return
+        try:
+            os.startfile(str(destination))  # type: ignore[attr-defined]
+        except (AttributeError, OSError) as exc:
+            messagebox.showinfo("Report saved", f"The report was saved, but could not be opened automatically.\n\n{exc}")
 
     def _update_start_state(self) -> None:
         if hasattr(self, "start_button") and self.start_button.winfo_exists():
@@ -1423,6 +1719,26 @@ class PentoolkitApp:
                         self.tool_output.delete("1.0", "end")
                         self.tool_output.insert("1.0", self.last_tool_output)
                     self.status.set(f"Offline log analysis complete · {event[1]['indicator_count']} indicator(s)")
+                elif event[0] == "project_import_complete":
+                    _, project_id, project, result = event
+                    self.project_busy = False
+                    self._set_project_import_busy(False)
+                    if self.current_project_id == project_id:
+                        self.current_project = project
+                    self._refresh_project_list(self.current_project_id)
+                    self.status.set(
+                        f"Import complete · {result['assets_added']} asset(s), "
+                        f"{result['findings_added']} finding(s), "
+                        f"{result['findings_deduplicated']} duplicate(s) merged, "
+                        f"{result.get('assets_excluded', 0) + result.get('findings_excluded', 0)} "
+                        "out-of-scope record(s) skipped")
+                elif event[0] == "project_import_error":
+                    _, project_id, error = event
+                    self.project_busy = False
+                    self._set_project_import_busy(False)
+                    self.status.set("Could not import the selected report")
+                    if self.active_page == "Projects":
+                        messagebox.showerror("Import failed", error)
                 elif event[0] == "tool_error":
                     self.tool_running = False
                     self.last_tool_output = f"Tool failed: {event[1]}"
@@ -1461,6 +1777,10 @@ class PentoolkitApp:
         self.last_assessment = assessment
         if self.active_page == "Overview":
             self._render_assessment_results(assessment)
+        elif (self.active_page == "Projects" and not self.project_busy
+              and hasattr(self, "project_add_assessment_button")
+              and self.project_add_assessment_button.winfo_exists()):
+            self.project_add_assessment_button.configure(state="normal")
         self.status.set(f"Finished · report saved to {report_path}")
 
     def _render_assessment_results(self, assessment: dict) -> None:
