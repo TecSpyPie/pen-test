@@ -1,4 +1,4 @@
-﻿# Packaging pentoolkit for Windows
+﻿# Packaging PenTestToolkit by Tecspypie for Windows
 
 Three artefacts land in `dist\`:
 
@@ -8,7 +8,7 @@ Three artefacts land in `dist\`:
 | `pentoolkit-desktop.exe` | standalone Windows desktop app with dashboard and buttons. |
 | `pentoolkit-setup.exe`  | per-user installer (~11 MB). Installs to `%LOCALAPPDATA%\Programs\pentoolkit` and adds it to the user PATH. |
 
-The installer adds Start Menu shortcuts for **pentoolkit Desktop** and
+The installer adds Start Menu shortcuts for **PenTestToolkit Desktop** and
 **Command-line help**. The desktop app includes the assessment flow, all existing
 tool commands, domain/IPv4/IPv6 options, an offline CTF lab, incoming alerts
 from local web logs, a local Windows Firewall log, or SSH-read server logs,

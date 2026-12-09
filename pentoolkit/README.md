@@ -1,4 +1,4 @@
-﻿# pentoolkit
+﻿# PenTestToolkit by Tecspypie
 
 A small, modular toolkit for **authorized** penetration testing. Standard-library
 only, so it runs with zero `pip install`. Every capability is read-only or
@@ -19,7 +19,7 @@ arguments shows the quick-start commands and help.
 
 The installer also adds a desktop app with a dashboard, target-type and request
 options, buttons for each toolkit command, a local log alert monitor, and an
-offline CTF lab. Launch **pentoolkit Desktop** from the Start Menu. The Toolbox
+offline CTF lab. Launch **PenTestToolkit Desktop** from the Start Menu. The Toolbox
 can also analyze a local network/DNS events CSV for possible beaconing and DNS
 anomalies, entirely offline.
 The target selector supports domains, IPv4, and IPv6; choose HTTP or HTTPS,

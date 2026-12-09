@@ -3,17 +3,18 @@
 ; Compile with:  iscc packaging\pentoolkit.iss   (produces dist\pentoolkit-setup.exe)
 
 #define MyAppName "pentoolkit"
-#define MyAppVersion "0.4.0"
-#define MyAppPublisher "pentoolkit"
+#define MyAppDisplayName "PenTestToolkit by Tecspypie"
+#define MyAppVersion "0.4.1"
+#define MyAppPublisher "Tecspypie"
 #define MyAppExeName "pentoolkit.exe"
 
 [Setup]
 AppId={{B3A8B0B2-9C4E-4E2A-9E1A-7C6F2F0A1D01}
-AppName={#MyAppName}
+AppName={#MyAppDisplayName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\{#MyAppName}
-DefaultGroupName={#MyAppName}
+DefaultGroupName={#MyAppDisplayName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\dist
@@ -33,7 +34,7 @@ Source: "..\dist\pentoolkit-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\pentoolkit\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\pentoolkit Desktop"; Filename: "{app}\pentoolkit-desktop.exe"
+Name: "{group}\PenTestToolkit Desktop"; Filename: "{app}\pentoolkit-desktop.exe"
 Name: "{group}\Command-line help"; Filename: "{cmd}"; Parameters: "/k ""{app}\{#MyAppExeName}"" -h"
 
 [Registry]

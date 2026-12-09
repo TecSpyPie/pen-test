@@ -9,6 +9,7 @@ python -m PyInstaller `
   --console `
   --name pentoolkit `
   --icon "$root\packaging\pentoolkit.ico" `
+  --version-file "$root\packaging\version_info.txt" `
   --paths $root `
   --exclude-module zimzilla `
   --exclude-module textual `
@@ -26,6 +27,7 @@ python -m PyInstaller `
   --windowed `
   --name pentoolkit-desktop `
   --icon "$root\packaging\pentoolkit.ico" `
+  --version-file "$root\packaging\version_info.txt" `
   --paths $root `
   --exclude-module zimzilla `
   --exclude-module textual `

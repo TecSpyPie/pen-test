@@ -45,7 +45,7 @@ PALETTE = {
 class PentoolkitApp:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("pentoolkit | Security workspace")
+        self.root.title("PenTestToolkit by Tecspypie | Security workspace")
         self.root.geometry("1180x790")
         self.root.minsize(980, 680)
         self.root.configure(bg=PALETTE["bg"])
@@ -146,9 +146,9 @@ class PentoolkitApp:
         mark.pack(side="left")
         brand_text = tk.Frame(brand, bg=PALETTE["sidebar"])
         brand_text.pack(side="left", padx=10)
-        tk.Label(brand_text, text="pentoolkit", bg=PALETTE["sidebar"],
-                 fg=PALETTE["text"], font=("Segoe UI", 15, "bold")).pack(anchor="w")
-        tk.Label(brand_text, text="SECURITY WORKSPACE", bg=PALETTE["sidebar"],
+        tk.Label(brand_text, text="PenTestToolkit", bg=PALETTE["sidebar"],
+                 fg=PALETTE["text"], font=("Segoe UI", 13, "bold")).pack(anchor="w")
+        tk.Label(brand_text, text="BY TECSPYPIE · SECURITY WORKSPACE", bg=PALETTE["sidebar"],
                  fg=PALETTE["muted"], font=("Segoe UI", 7, "bold")).pack(anchor="w")
 
         tk.Label(self.sidebar, text="WORKSPACE", bg=PALETTE["sidebar"],

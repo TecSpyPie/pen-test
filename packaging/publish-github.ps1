@@ -1,10 +1,10 @@
 ﻿# Publish pentoolkit as a GitHub Release.
 # PREREQUISITE (interactive, one-time, YOU run it):  gh auth login
 #
-# Usage:  powershell -File packaging\publish-github.ps1 [-Repo TecSpyPie/pen-test] [-Tag v0.4.0]
+# Usage:  powershell -File packaging\publish-github.ps1 [-Repo TecSpyPie/pen-test] [-Tag v0.4.1]
 param(
   [string]$Repo = "TecSpyPie/pen-test",
-  [string]$Tag  = "v0.4.0",
+  [string]$Tag  = "v0.4.1",
   [switch]$Private
 )
 $ErrorActionPreference = "Stop"
@@ -78,7 +78,7 @@ $assets += $checksumPath
 # create (or update) the release and upload all artifacts
 $notesPath = Join-Path $env:TEMP "pentoolkit-$Tag-release-notes.md"
 @"
-# pentoolkit $Tag for Windows
+# PenTestToolkit by Tecspypie $Tag for Windows
 
 Includes a per-user installer, standalone desktop app, CLI, and SHA-256 checksums. The desktop app provides authorized assessment tools, offline CSV indicators for possible beaconing/DNS anomalies, filterable Windows Firewall and web-log alerts, a 30-minute drop activity chart, correlated burst summaries, and optional rate-limited taskbar notifications.
 
@@ -94,7 +94,7 @@ $ErrorActionPreference = $savedErrorActionPreference
 if ($releaseViewExitCode -eq 0) {
   & $gh release upload $Tag $assets --clobber
 } else {
-  & $gh release create $Tag $assets --title "pentoolkit $Tag for Windows" --notes-file $notesPath --latest
+  & $gh release create $Tag $assets --title "PenTestToolkit by Tecspypie $Tag for Windows" --notes-file $notesPath --latest
 }
 if ($LASTEXITCODE -ne 0) { throw "Could not publish release $Tag" }
 
