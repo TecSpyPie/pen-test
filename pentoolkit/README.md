@@ -1,9 +1,9 @@
 ﻿# PenTestToolkit by Tecspypie
 
-A small, modular toolkit for **authorized** penetration testing. Standard-library
-only, so it runs with zero `pip install`. Every capability is read-only or
-low-impact by design: passive recon, a conservative crawler, non-destructive HTTP
-checks, prioritized reporting, and offline CTF helpers.
+A small, modular toolkit for **authorized** penetration testing. The CLI uses only
+the Python standard library. The Windows desktop build bundles PyYAML for offline
+OpenAPI YAML imports. Network features are rate-limited and focused on read-only
+or low-impact assessment; imported reports and API contracts are processed locally.
 
 > Only point this at systems you own or are explicitly authorized to test.
 
@@ -28,14 +28,24 @@ page cap, request delay, and timeout before running a tool.
 ### Assessment projects
 
 Open **Projects** in the desktop app to save an authorized scope locally, then
-import Nmap XML or OWASP ZAP JSON/XML reports. Imports are parsed offline, capped
-at 25 MB, and do not run scans or contact targets. Records are kept only when
+import Nmap XML, OWASP ZAP JSON/XML reports, or OpenAPI 3.x / Swagger 2.0 JSON and
+YAML contracts. Imports are parsed offline, capped at 25 MB, and do not run scans
+or contact targets. Records are kept only when
 their host exactly matches the saved scope or their IP falls within its declared
 CIDR; off-scope records are counted and skipped. Nmap host/port inventory and
 ZAP findings are combined in one project; duplicate findings are merged by
 title, asset, endpoint, and parameter. Raw ZAP request/response evidence is not
 copied into the project. Export a combined HTML report for findings, assets,
 ports, import history, and source attribution.
+
+API contracts add a route inventory with documented authentication, parameters,
+request fields, response counts, and manual review cues for possible object-level
+or property-level authorization gaps. Known out-of-scope servers are omitted;
+templated or uncertain servers are marked for review. Imported ZAP alert paths can
+be matched to documented routes. This is static triage: cues are not confirmed
+vulnerabilities, and a missing alert-path match is not proof a route was untested.
+External `$ref` documents are never fetched. YAML support is bundled in the
+Windows desktop app; source users can install it with `python -m pip install PyYAML`.
 
 Global options: `--rate <sec>` (min delay between requests, default 0.5),
 `--timeout <sec>`, `--insecure` (skip TLS verification for hosts with broken chains).

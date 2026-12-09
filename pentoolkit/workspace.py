@@ -1,4 +1,4 @@
-"""Offline assessment projects and imports for Nmap XML and OWASP ZAP reports.
+"""Offline assessment projects and imports for scanner reports and API contracts.
 
 Project files stay in the current user's local application-data directory. Import
 parsers retain inventory and finding metadata only; raw scanner evidence and
@@ -20,6 +20,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from .report import Finding, Report
 from .prioritize import prioritize
+from . import api_contract
 
 
 _MAX_IMPORT_BYTES = 25 * 1024 * 1024
@@ -216,7 +217,8 @@ def _normalize_project(project: dict) -> dict:
     project.setdefault("assets", [])
     project.setdefault("findings", [])
     project.setdefault("imports", [])
-    for key in ("assets", "findings", "imports"):
+    project.setdefault("api_specs", [])
+    for key in ("assets", "findings", "imports", "api_specs"):
         if not isinstance(project[key], list):
             raise ValueError(f"Project field {key} is not a list.")
     project["name"] = _redact_label(project["name"])
@@ -239,6 +241,7 @@ def create_project(name: str, target: str) -> dict:
         "assets": [],
         "findings": [],
         "imports": [],
+        "api_specs": [],
     }
     return save_project(project)
 
@@ -627,6 +630,156 @@ def import_file(project_id: str, kind: str, file_path: str | Path) -> tuple[dict
     return project, entry
 
 
+def import_api_spec(project_id: str, file_path: str | Path) -> tuple[dict, dict]:
+    """Import and review an OpenAPI/Swagger JSON or YAML file offline."""
+    path = Path(file_path)
+    content = _read_import(path)
+    filename = _redact_label(path.name) or "api-contract"
+    project = load_project(project_id)
+    spec = api_contract.parse_spec(content, path.name)
+    project_host = _asset_host(project["target"])
+    zap_findings = []
+    for item in project["findings"]:
+        if not isinstance(item, dict) or "zap" not in str(item.get("source", "")).casefold():
+            continue
+        endpoint = str(item.get("endpoint", ""))
+        host = api_contract.server_host(endpoint) or str(item.get("asset", "")).casefold()
+        if endpoint and host and asset_in_scope(project["target"], {"address": host, "hostnames": []}):
+            try:
+                route = api_contract.safe_path(urlsplit(endpoint).path)
+            except ValueError:
+                route = "/"
+            zap_findings.append({"host": host, "path": route})
+
+    retained_servers = set()
+    reviewed_operations = []
+    out_of_scope_operations = 0
+    uncertain_operations = 0
+    total_zap_matches = 0
+    total_review_flags = 0
+
+    for operation in spec["operations"]:
+        raw_servers = operation.get("servers", [])
+        valid_servers = []
+        known_in_scope_hosts = []
+        known_outside = 0
+        unknown_servers = 0
+        relative_servers = []
+        for server in raw_servers:
+            host = api_contract.server_host(server)
+            if host:
+                if asset_in_scope(project["target"], {"address": host, "hostnames": []}):
+                    valid_servers.append(server)
+                    known_in_scope_hosts.append(host)
+                    retained_servers.add(server)
+                else:
+                    known_outside += 1
+            elif str(server).startswith(("/", "./", "../")):
+                relative_servers.append(server)
+                valid_servers.append(server)
+                retained_servers.add(server)
+            else:
+                unknown_servers += 1
+
+        if raw_servers and not known_in_scope_hosts and not relative_servers and not unknown_servers:
+            operation["scope_status"] = "Outside saved scope"
+            out_of_scope_operations += 1
+            continue
+        if known_outside and (known_in_scope_hosts or relative_servers):
+            operation["review_flags"].append(
+                "The spec also listed servers outside this project's scope; those server URLs were omitted.")
+        if unknown_servers:
+            operation["scope_status"] = "Uncertain server scope"
+            operation["review_flags"].append(
+                "A server has no concrete in-scope host; confirm scope before testing.")
+            if known_in_scope_hosts or relative_servers:
+                operation["review_flags"].append(
+                    "Only concrete in-scope or relative servers were retained; templated servers were omitted.")
+            uncertain_operations += 1
+        elif known_outside and (known_in_scope_hosts or relative_servers):
+            operation["scope_status"] = "Mixed servers; outside servers omitted"
+        elif known_in_scope_hosts:
+            operation["scope_status"] = "In saved scope"
+        elif relative_servers:
+            operation["scope_status"] = "Relative to project target"
+            if project_host:
+                known_in_scope_hosts.append(project_host)
+        else:
+            operation["scope_status"] = "Project target (implicit server)"
+            if project_host:
+                known_in_scope_hosts.append(project_host)
+        operation["servers"] = valid_servers if valid_servers else (
+            ["[TEMPLATED SERVER OMITTED]"] if unknown_servers else [])
+
+        matches = 0
+        can_compare = not unknown_servers and operation["scope_status"] != "Outside saved scope"
+        if can_compare and zap_findings:
+            templates = [api_contract.joined_path(server, operation["path"])
+                         for server in valid_servers] if valid_servers else [operation["path"]]
+            for observed in zap_findings:
+                if known_in_scope_hosts and observed["host"] not in known_in_scope_hosts:
+                    continue
+                if any(api_contract.path_matches(template, observed["path"])
+                       for template in templates):
+                    matches += 1
+        operation["zap_alert_matches"] = matches
+        if unknown_servers:
+            operation["zap_comparison"] = "Not compared: server scope is uncertain"
+        elif not zap_findings:
+            operation["zap_comparison"] = "No imported ZAP alert findings"
+        elif matches:
+            operation["zap_comparison"] = f"{matches} matching ZAP alert path(s)"
+        else:
+            operation["zap_comparison"] = "No path match in imported ZAP alerts; not coverage proof"
+        total_zap_matches += matches
+        total_review_flags += len(operation["review_flags"])
+        reviewed_operations.append(operation)
+
+    spec["operations"] = reviewed_operations
+    spec["servers"] = sorted(retained_servers)
+    spec["file"] = filename
+    spec["imported_at"] = _now()
+    spec["out_of_scope_operations"] = out_of_scope_operations
+    spec["uncertain_operations"] = uncertain_operations
+    spec_id = spec["sha256"][:16]
+    spec["id"] = spec_id
+    existing_index = next((index for index, item in enumerate(project["api_specs"])
+                           if item.get("sha256") == spec["sha256"]), None)
+    if existing_index is None:
+        if len(project["api_specs"]) >= 50:
+            raise ValueError("A project can hold at most 50 API contract imports.")
+        project["api_specs"].append(spec)
+        operation_count = len(reviewed_operations)
+        specs_added = 1
+    else:
+        project["api_specs"][existing_index] = spec
+        operation_count = 0
+        specs_added = 0
+
+    entry = {
+        "format": f"{spec['format']} ({spec['source_format']})",
+        "file": filename,
+        "imported_at": spec["imported_at"],
+        "assets_added": 0,
+        "assets_merged": 0,
+        "assets_excluded": 0,
+        "findings_added": 0,
+        "findings_deduplicated": 0,
+        "findings_excluded": 0,
+        "operations_added": operation_count,
+        "operations_excluded": out_of_scope_operations,
+        "review_flags": total_review_flags,
+        "zap_alert_matches": total_zap_matches,
+        "summary": (f"{len(reviewed_operations)} in-scope/uncertain operation(s), "
+                    f"{total_review_flags} review cue(s), {total_zap_matches} ZAP alert path match(es)"),
+    }
+    project["imports"].append(entry)
+    save_project(project)
+    return project, {**entry, "specs_added": specs_added, "operations_added": operation_count,
+                     "operations_excluded": out_of_scope_operations,
+                     "uncertain_operations": uncertain_operations}
+
+
 def add_assessment(project_id: str, assessment: dict) -> tuple[dict, dict]:
     """Attach the latest built-in assessment to a matching local project."""
     project = load_project(project_id)
@@ -709,12 +862,53 @@ def render_project_html(project: dict) -> str:
         "<tr><td>" + e(str(item.get("format", ""))) + "</td><td>"
         + e(str(item.get("file", ""))) + "</td><td>"
         + e(str(item.get("imported_at", ""))) + "</td><td>"
-        + e(str(item.get("findings_added", 0))) + "</td><td>"
+        + e(str(item.get("operations_added", item.get("assets_added", 0) +
+                         item.get("findings_added", 0)))) + "</td><td>"
         + e(str(item.get("findings_deduplicated", 0))) + "</td><td>"
-        + e(str(item.get("assets_excluded", 0) + item.get("findings_excluded", 0))) + "</td><td>"
+        + e(str(item.get("operations_excluded", item.get("assets_excluded", 0) +
+                         item.get("findings_excluded", 0)))) + "</td><td>"
         + e(str(item.get("summary", ""))) + "</td></tr>"
         for item in project.get("imports", [])
     ]
+    api_sections = []
+    for spec in project.get("api_specs", []):
+        operation_rows = []
+        for operation in spec.get("operations", []):
+            params = [f"{p.get('name', '')} ({p.get('in', '?')})"
+                      for p in operation.get("parameters", [])]
+            params.extend(f"{p.get('name', '')} (body)"
+                          for p in operation.get("request_fields", []))
+            flags = "<br>".join(e(str(flag)) for flag in operation.get("review_flags", [])) or "-"
+            operation_rows.append(
+                "<tr><td>" + e(str(operation.get("method", ""))) + "</td><td>"
+                + e(str(operation.get("path", ""))) + "</td><td>"
+                + e(str(operation.get("auth", ""))) + "</td><td>"
+                + e(str(operation.get("scope_status", ""))) + "</td><td>"
+                + e(", ".join(params) or "-") + "</td><td>"
+                + e(str(operation.get("zap_comparison", ""))) + "</td><td>"
+                + flags + "</td></tr>"
+            )
+        schemes = ", ".join(f"{item.get('name', '')} ({item.get('type', '')})"
+                             for item in spec.get("security_schemes", [])) or "None declared"
+        warnings = []
+        if spec.get("external_references_not_fetched"):
+            warnings.append("External $ref files were not fetched.")
+        if spec.get("truncated"):
+            warnings.append("Operation inventory was capped at 5,000 entries.")
+        warnings.append("ZAP comparison uses alert-bearing paths only; no match does not mean untested.")
+        api_sections.append(
+            "<h3>" + e(str(spec.get("title", "API contract"))) + "</h3><p>"
+            + e(f"{spec.get('format', '')} · {spec.get('source_format', '')} · "
+                f"version {spec.get('version') or '?'} · {len(spec.get('operations', []))} operations · "
+                f"security schemes: {schemes}") + "</p><p class='meta'>"
+            + e(" ".join(warnings)) + "</p><table><tr><th>Method</th><th>Route</th>"
+            "<th>Authentication</th><th>Scope</th><th>Parameters / body fields</th>"
+            "<th>ZAP route comparison</th><th>Manual review cues</th></tr>"
+            + ("".join(operation_rows) or "<tr><td colspan='7'>No operations retained within this project's scope.</td></tr>")
+            + "</table>"
+        )
+    api_html = ("<h3>API contracts</h3>" + "".join(api_sections)
+                if api_sections else "<h3>API contracts</h3><p>No API contracts imported.</p>")
     appendix = (
         "<h2>Project inventory: " + e(str(project.get("name", ""))) + "</h2>"
         "<p>Imported records are local to this project. Raw response evidence was not retained.</p>"
@@ -722,8 +916,8 @@ def render_project_html(project: dict) -> str:
         "<th>State</th><th>Open or filtered ports</th></tr>"
         + ("".join(asset_rows) or "<tr><td colspan='4'>No imported assets.</td></tr>")
         + "</table><h3>Project activity</h3><table><tr><th>Format</th><th>File or target</th>"
-        "<th>Imported</th><th>Findings added</th><th>Duplicates</th><th>Out of scope</th><th>Summary</th></tr>"
+        "<th>Imported</th><th>Records added</th><th>Duplicates</th><th>Out of scope</th><th>Summary</th></tr>"
         + ("".join(import_rows) or "<tr><td colspan='7'>No project activity.</td></tr>")
-        + "</table>"
+        + "</table>" + api_html
     )
     return base.replace("</body></html>", appendix + "</body></html>")

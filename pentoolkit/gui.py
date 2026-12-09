@@ -384,6 +384,9 @@ class PentoolkitApp:
         self.project_zap_button = self._button(actions, "Import ZAP report…",
                                                lambda: self._choose_project_import("zap"))
         self.project_zap_button.pack(side="left", padx=(8, 0))
+        self.project_api_button = self._button(actions, "Import API spec…",
+                                               lambda: self._choose_project_import("api"))
+        self.project_api_button.pack(side="left", padx=(8, 0))
         self.project_add_assessment_button = self._button(
             actions, "Save latest assessment", self._add_latest_assessment)
         self.project_add_assessment_button.pack(side="left", padx=(8, 0))
@@ -415,7 +418,7 @@ class PentoolkitApp:
         self.project_heading_label = self._label(right, "Select or create a project", size=13, bold=True)
         self.project_heading_label.pack(anchor="w", padx=15, pady=(13, 2))
         self.project_summary_label = self._label(
-            right, "Projects are stored locally. Nmap XML and ZAP JSON/XML imports do not contact targets.",
+            right, "Projects are local. Nmap, ZAP and API contract imports do not contact targets.",
             size=9, color=PALETTE["muted"])
         self.project_summary_label.pack(anchor="w", padx=15, pady=(0, 10))
         self.project_tabs = ttk.Notebook(right)
@@ -424,9 +427,11 @@ class PentoolkitApp:
         assets_tab = tk.Frame(self.project_tabs, bg=PALETTE["card"])
         findings_tab = tk.Frame(self.project_tabs, bg=PALETTE["card"])
         imports_tab = tk.Frame(self.project_tabs, bg=PALETTE["card"])
+        api_tab = tk.Frame(self.project_tabs, bg=PALETTE["card"])
         self.project_tabs.add(assets_tab, text="Assets")
         self.project_tabs.add(findings_tab, text="Findings")
         self.project_tabs.add(imports_tab, text="Imports")
+        self.project_tabs.add(api_tab, text="API Contracts")
 
         self.project_assets_tree = ttk.Treeview(
             assets_tab, columns=("hostnames", "state", "ports"), show="tree headings", height=12)
@@ -455,6 +460,47 @@ class PentoolkitApp:
             self.project_imports_tree.heading(column, text=title)
             self.project_imports_tree.column(column, width=width, anchor="w")
         self.project_imports_tree.pack(fill="both", expand=True, padx=8, pady=8)
+
+        tk.Label(api_tab,
+                 text="Local OpenAPI / Swagger inventory · static review only · no target requests",
+                 bg=PALETTE["card"], fg=PALETTE["muted"], anchor="w",
+                 font=("Segoe UI", 9)).pack(fill="x", padx=10, pady=(9, 4))
+        api_table = tk.Frame(api_tab, bg=PALETTE["card"])
+        api_table.pack(fill="both", expand=True, padx=8)
+        self.project_api_tree = ttk.Treeview(
+            api_table, columns=("spec", "method", "path", "auth", "scope", "zap", "cues"),
+            show="headings", height=9)
+        for column, title, width in (("spec", "SPEC", 135), ("method", "METHOD", 70),
+                                     ("path", "ROUTE", 250),
+                                     ("auth", "AUTH", 100), ("scope", "SCOPE", 155),
+                                     ("zap", "ZAP ROUTE COMPARISON", 245),
+                                     ("cues", "REVIEW CUES", 90)):
+            self.project_api_tree.heading(column, text=title)
+            self.project_api_tree.column(column, width=width, anchor="w",
+                                         stretch=column in {"path", "zap"})
+        api_scroll = ttk.Scrollbar(api_table, orient="vertical",
+                                   command=self.project_api_tree.yview)
+        self.project_api_tree.configure(yscrollcommand=api_scroll.set)
+        self.project_api_tree.pack(side="left", fill="both", expand=True)
+        api_scroll.pack(side="right", fill="y")
+        api_xscroll = ttk.Scrollbar(api_tab, orient="horizontal",
+                                    command=self.project_api_tree.xview)
+        self.project_api_tree.configure(xscrollcommand=api_xscroll.set)
+        api_xscroll.pack(fill="x", padx=8)
+        self.project_api_tree.tag_configure("review", foreground=PALETTE["amber"])
+        self.project_api_tree.bind("<<TreeviewSelect>>", self._project_api_selected)
+        api_details_frame = tk.Frame(api_tab, bg=PALETTE["card"])
+        api_details_frame.pack(fill="x", padx=8, pady=(6, 9))
+        self.project_api_details = tk.Text(
+            api_details_frame, height=8, wrap="word", relief="flat", bd=0,
+            bg=PALETTE["card2"], fg=PALETTE["text"], insertbackground=PALETTE["text"],
+            font=("Segoe UI", 9), padx=10, pady=8, state="disabled")
+        api_details_scroll = ttk.Scrollbar(api_details_frame, orient="vertical",
+                                           command=self.project_api_details.yview)
+        self.project_api_details.configure(yscrollcommand=api_details_scroll.set)
+        self.project_api_details.pack(side="left", fill="both", expand=True)
+        api_details_scroll.pack(side="right", fill="y")
+        self.project_api_operations = {}
         self._refresh_project_list(self.current_project_id)
 
     def _refresh_project_list(self, select_id: str | None = None) -> None:
@@ -496,25 +542,35 @@ class PentoolkitApp:
             messagebox.showerror("Could not open project", str(exc))
 
     def _render_project_details(self) -> None:
-        for name in ("project_assets_tree", "project_findings_tree", "project_imports_tree"):
+        for name in ("project_assets_tree", "project_findings_tree", "project_imports_tree",
+                     "project_api_tree"):
             tree = getattr(self, name, None)
             if tree is not None and tree.winfo_exists():
                 for item in tree.get_children():
                     tree.delete(item)
+        self.project_api_operations = {}
+        if hasattr(self, "project_api_details") and self.project_api_details.winfo_exists():
+            self.project_api_details.configure(state="normal")
+            self.project_api_details.delete("1.0", "end")
+            self.project_api_details.configure(state="disabled")
         project = self.current_project
         if not project:
             if hasattr(self, "project_heading_label") and self.project_heading_label.winfo_exists():
                 self.project_heading_label.configure(text="Select or create a project")
                 self.project_summary_label.configure(
-                    text="Projects are stored locally. Nmap XML and ZAP JSON/XML imports do not contact targets.")
+                    text="Projects are local. Nmap, ZAP and API contract imports do not contact targets.")
             return
         assets = project.get("assets", [])
         findings = project.get("findings", [])
         imports = project.get("imports", [])
         self.project_heading_label.configure(text=project.get("name", "Untitled project"))
+        api_spec_count = len(project.get("api_specs", []))
+        api_operation_count = sum(len(spec.get("operations", []))
+                                  for spec in project.get("api_specs", []))
         self.project_summary_label.configure(
             text=f"{project.get('target', '')}  ·  {len(assets)} asset(s)  ·  "
-                 f"{len(findings)} finding(s)  ·  {len(imports)} import(s)")
+                 f"{len(findings)} finding(s)  ·  {len(imports)} import(s)  ·  "
+                 f"{api_spec_count} API spec(s) / {api_operation_count} route(s)")
         for asset in assets[:2000]:
             port_labels = []
             for port in asset.get("ports", [])[:30]:
@@ -539,10 +595,72 @@ class PentoolkitApp:
         for item in imports:
             self.project_imports_tree.insert(
                 "", "end", values=(item.get("format", ""), item.get("file", ""),
-                                   item.get("findings_added", 0),
+                                   item.get("operations_added", item.get("assets_added", 0) +
+                                            item.get("findings_added", 0)),
                                    item.get("findings_deduplicated", 0),
-                                   item.get("assets_excluded", 0) + item.get("findings_excluded", 0),
+                                   item.get("operations_excluded", item.get("assets_excluded", 0) +
+                                            item.get("findings_excluded", 0)),
                                    item.get("imported_at", "")[:16].replace("T", " ")))
+
+        shown = 0
+        for spec_index, spec in enumerate(project.get("api_specs", [])):
+            for operation_index, operation in enumerate(spec.get("operations", [])):
+                if shown >= 5000:
+                    break
+                item_id = f"api-{spec_index}-{operation_index}"
+                cues = operation.get("review_flags", [])
+                self.project_api_tree.insert(
+                    "", "end", iid=item_id,
+                    values=(spec.get("title", "API contract"),
+                            operation.get("method", ""), operation.get("path", ""),
+                            operation.get("auth", ""), operation.get("scope_status", ""),
+                            operation.get("zap_comparison", ""), len(cues)),
+                    tags=("review",) if cues else ())
+                self.project_api_operations[item_id] = (spec, operation)
+                shown += 1
+        api_total = sum(len(spec.get("operations", []))
+                        for spec in project.get("api_specs", []))
+        if api_total > shown:
+            self.status.set(f"Showing {shown:,} of {api_total:,} API operations")
+
+    def _project_api_selected(self, _event=None) -> None:
+        selection = self.project_api_tree.selection() if hasattr(self, "project_api_tree") else ()
+        if not selection or not hasattr(self, "project_api_details"):
+            return
+        record = self.project_api_operations.get(selection[0])
+        if not record:
+            return
+        spec, operation = record
+        params = [f"{item.get('name', '')} ({item.get('in', '?')}, "
+                  f"{item.get('type') or 'type unknown'}"
+                  f"{', required' if item.get('required') else ''})"
+                  for item in operation.get("parameters", [])]
+        body_fields = [f"{item.get('name', '')} ({item.get('type') or 'type unknown'}"
+                       f"{', required' if item.get('required') else ''})"
+                       for item in operation.get("request_fields", [])]
+        schemes = ", ".join(operation.get("auth_schemes", [])) or "Not specified"
+        lines = [
+            f"{spec.get('title', 'API contract')} · {spec.get('format', '')} · "
+            f"version {spec.get('version') or '?'}",
+            f"Operation: {operation.get('method', '')} {operation.get('path', '')}",
+        ]
+        if operation.get("summary"):
+            lines.append(f"Summary: {operation['summary']}")
+        if operation.get("operation_id"):
+            lines.append(f"Operation ID: {operation['operation_id']}")
+        lines.extend((f"Authentication schemes: {schemes}",
+                      f"Servers: {', '.join(operation.get('servers', [])) or 'Project target (implicit)'}",
+                      f"Parameters: {'; '.join(params) or 'None documented'}",
+                      f"Request fields: {'; '.join(body_fields) or 'None documented'}",
+                      f"Documented responses: {operation.get('response_count', 0)}",
+                      f"ZAP comparison: {operation.get('zap_comparison', 'Not compared')}",
+                      "Manual review cues:"))
+        lines.extend(f"• {cue}" for cue in operation.get("review_flags", []) or ["None generated"])
+        lines.append("Static contract review only. A missing ZAP path match does not establish that a route was untested.")
+        self.project_api_details.configure(state="normal")
+        self.project_api_details.delete("1.0", "end")
+        self.project_api_details.insert("1.0", "\n".join(lines))
+        self.project_api_details.configure(state="disabled")
 
     def _create_project(self) -> None:
         initial_target = self.target_var.get().strip()
@@ -600,6 +718,13 @@ class PentoolkitApp:
             path = filedialog.askopenfilename(
                 title="Import Nmap XML", filetypes=(("Nmap XML", "*.xml"), ("All files", "*.*")))
             actual_kind = "nmap"
+        elif kind == "api":
+            path = filedialog.askopenfilename(
+                title="Import OpenAPI / Swagger contract",
+                filetypes=(("API description", "*.json *.yaml *.yml"),
+                           ("JSON", "*.json"), ("YAML", "*.yaml *.yml"),
+                           ("All files", "*.*")))
+            actual_kind = "api-spec"
         else:
             path = filedialog.askopenfilename(
                 title="Import OWASP ZAP report",
@@ -616,14 +741,17 @@ class PentoolkitApp:
 
     def _project_import_worker(self, project_id: str, kind: str, path: str) -> None:
         try:
-            project, result = workspace_mod.import_file(project_id, kind, path)
+            if kind == "api-spec":
+                project, result = workspace_mod.import_api_spec(project_id, path)
+            else:
+                project, result = workspace_mod.import_file(project_id, kind, path)
             self.events.put(("project_import_complete", project_id, project, result))
         except Exception as exc:
             self.events.put(("project_import_error", project_id, str(exc)))
 
     def _set_project_import_busy(self, busy: bool) -> None:
         state = "disabled" if busy else "normal"
-        for name in ("project_nmap_button", "project_zap_button"):
+        for name in ("project_nmap_button", "project_zap_button", "project_api_button"):
             button = getattr(self, name, None)
             if button is not None and button.winfo_exists():
                 button.configure(state=state)
@@ -1726,12 +1854,20 @@ class PentoolkitApp:
                     if self.current_project_id == project_id:
                         self.current_project = project
                     self._refresh_project_list(self.current_project_id)
-                    self.status.set(
-                        f"Import complete · {result['assets_added']} asset(s), "
-                        f"{result['findings_added']} finding(s), "
-                        f"{result['findings_deduplicated']} duplicate(s) merged, "
-                        f"{result.get('assets_excluded', 0) + result.get('findings_excluded', 0)} "
-                        "out-of-scope record(s) skipped")
+                    if "operations_added" in result:
+                        self.status.set(
+                            f"API contract imported offline · {result['operations_added']} route(s), "
+                            f"{result['operations_excluded']} out-of-scope route(s) skipped, "
+                            f"{result['uncertain_operations']} with uncertain scope, "
+                            f"{result['review_flags']} review cue(s), "
+                            f"{result['zap_alert_matches']} ZAP route match(es)")
+                    else:
+                        self.status.set(
+                            f"Import complete · {result['assets_added']} asset(s), "
+                            f"{result['findings_added']} finding(s), "
+                            f"{result['findings_deduplicated']} duplicate(s) merged, "
+                            f"{result.get('assets_excluded', 0) + result.get('findings_excluded', 0)} "
+                            "out-of-scope record(s) skipped")
                 elif event[0] == "project_import_error":
                     _, project_id, error = event
                     self.project_busy = False

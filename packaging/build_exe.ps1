@@ -4,6 +4,11 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+python -c "import yaml" 2>$null
+if ($LASTEXITCODE -ne 0) {
+  throw "The desktop API contract importer needs PyYAML. Install it with: python -m pip install PyYAML"
+}
+
 python -m PyInstaller `
   --onefile `
   --console `
@@ -32,6 +37,7 @@ python -m PyInstaller `
   --exclude-module zimzilla `
   --exclude-module textual `
   --exclude-module litellm `
+  --collect-all yaml `
   --distpath "$root\dist" `
   --workpath "$root\packaging\pyi\gui-build" `
   --specpath "$root\packaging\pyi\gui-spec" `

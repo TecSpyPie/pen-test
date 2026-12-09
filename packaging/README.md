@@ -28,9 +28,18 @@ import history. Imports retain only the exact saved host or addresses within a
 declared CIDR; off-scope records are counted and skipped. Raw ZAP
 request/response evidence is not retained.
 
+Projects also accept OpenAPI 3.x and Swagger 2.0 contracts in JSON or YAML. The
+offline inventory shows routes, declared authentication, parameters and request
+fields, and manual review cues for possible object/property authorization issues.
+Known out-of-scope servers are omitted, uncertain servers are flagged, and
+documented routes can be compared with imported ZAP alert paths. These are review
+cues rather than confirmed vulnerabilities; no path match is not proof of missing
+test coverage. External `$ref` files are not fetched. PyYAML is bundled in the
+desktop executable for YAML imports.
+
 ## Rebuild from source
 
-Prereqs (one-time): `python -m pip install pyinstaller` and Inno Setup 6
+Prereqs (one-time): `python -m pip install pyinstaller pyyaml` and Inno Setup 6
 (`winget install JRSoftware.InnoSetup`).
 
 ```powershell
