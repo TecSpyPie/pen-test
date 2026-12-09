@@ -19,6 +19,7 @@ from tkinter import filedialog, messagebox, ttk
 from . import __version__, assess as assess_mod, ctf as ctf_mod, defense
 from . import discovery, jsanalysis, logmonitor, params as params_mod, recon, scanner
 from .crawler import Crawler
+from .correlation import FirewallCorrelator
 from .http import HttpClient
 from .prioritize import prioritize
 from .report import Finding, Report
@@ -67,8 +68,16 @@ class PentoolkitApp:
         self.monitor_thread: threading.Thread | None = None
         self.monitor_process: subprocess.Popen | None = None
         self.alert_tree: ttk.Treeview | None = None
+        self.burst_tree: ttk.Treeview | None = None
         self.alert_count = 0
         self.alerts: list[dict] = []
+        self.bursts: list[dict] = []
+        self.firewall_correlator = FirewallCorrelator(window_seconds=60, threshold=5)
+        self.burst_count_label: tk.Label | None = None
+        self.burst_timeline: tk.Canvas | None = None
+        self.pending_firewall_notifications = 0
+        self.firewall_notification_after = None
+        self.last_firewall_notification = 0.0
         self.alert_filter_var = tk.StringVar(value="All")
         self.alert_search_var = tk.StringVar()
         self.notifications_var = tk.BooleanVar(value=True)
@@ -111,6 +120,13 @@ class PentoolkitApp:
                         font=("Segoe UI", 9, "bold"))
         style.map("Treeview", background=[("selected", "#244b59")],
                   foreground=[("selected", PALETTE["text"])])
+        style.configure("TNotebook", background=PALETTE["card"], borderwidth=0)
+        style.configure("TNotebook.Tab", background=PALETTE["card2"],
+                        foreground=PALETTE["muted"], padding=(12, 6),
+                        font=("Segoe UI", 9, "bold"))
+        style.map("TNotebook.Tab",
+                  background=[("selected", PALETTE["accent_dark"])],
+                  foreground=[("selected", PALETTE["accent"])])
         style.configure("Horizontal.TProgressbar", troughcolor=PALETTE["card2"],
                         background=PALETTE["accent"], bordercolor=PALETTE["card2"],
                         lightcolor=PALETTE["accent"], darkcolor=PALETTE["accent"])
@@ -834,8 +850,15 @@ class PentoolkitApp:
                                           fg=PALETTE["amber"], font=("Segoe UI", 9, "bold"))
         self.alert_count_label.pack(side="left")
         self._button(bar, "Clear", self._clear_alerts).pack(side="right")
-        filter_bar = tk.Frame(alerts, bg=PALETTE["card"])
-        filter_bar.pack(fill="x", padx=14, pady=(0, 8))
+        self.alert_notebook = ttk.Notebook(alerts)
+        self.alert_notebook.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        events_page = tk.Frame(self.alert_notebook, bg=PALETTE["card"])
+        bursts_page = tk.Frame(self.alert_notebook, bg=PALETTE["card"])
+        self.alert_notebook.add(events_page, text="Events")
+        self.alert_notebook.add(bursts_page, text="Correlated bursts")
+
+        filter_bar = tk.Frame(events_page, bg=PALETTE["card"])
+        filter_bar.pack(fill="x", padx=4, pady=(8, 8))
         tk.Label(filter_bar, text="Source", bg=PALETTE["card"], fg=PALETTE["muted"],
                  font=("Segoe UI", 8)).pack(side="left", padx=(0, 6))
         filter_box = ttk.Combobox(filter_bar, textvariable=self.alert_filter_var,
@@ -849,7 +872,7 @@ class PentoolkitApp:
         search_box.pack(side="left", fill="x", expand=True, ipady=6)
         search_box.bind("<KeyRelease>", lambda _event: self._render_alerts())
         columns = ("time", "indicator", "method", "path", "status")
-        self.alert_tree = ttk.Treeview(alerts, columns=columns, show="headings", height=9)
+        self.alert_tree = ttk.Treeview(events_page, columns=columns, show="headings", height=7)
         for column, title, width in (
             ("time", "TIME", 95), ("indicator", "INDICATOR", 190),
             ("method", "METHOD", 80), ("path", "REQUEST PATH", 430),
@@ -858,8 +881,38 @@ class PentoolkitApp:
             self.alert_tree.heading(column, text=title)
             self.alert_tree.column(column, width=width, anchor="w",
                                    stretch=(column == "path"))
-        self.alert_tree.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        self.alert_tree.pack(fill="both", expand=True, padx=4, pady=(0, 8))
         self._render_alerts()
+
+        self.burst_count_label = tk.Label(
+            bursts_page, text="0 CORRELATED BURSTS", bg=PALETTE["card"],
+            fg=PALETTE["amber"], font=("Segoe UI", 9, "bold"))
+        self.burst_count_label.pack(anchor="w", padx=8, pady=(8, 5))
+        tk.Label(bursts_page, text="DROPPED PACKETS · LAST 30 MINUTES",
+                 bg=PALETTE["card"], fg=PALETTE["muted"],
+                 font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=8, pady=(0, 3))
+        self.burst_timeline = tk.Canvas(
+            bursts_page, height=100, bg=PALETTE["card2"],
+            highlightthickness=0, bd=0)
+        self.burst_timeline.pack(fill="x", padx=8, pady=(0, 8))
+        self.burst_timeline.bind("<Configure>", lambda _event: self._draw_burst_timeline())
+        tk.Label(bursts_page,
+                 text="Groups 5+ firewall drops from the same source, protocol, and destination port within 60 seconds. New bursts are batched into rate-limited notifications.",
+                 bg=PALETTE["card"], fg=PALETTE["muted"], wraplength=900,
+                 justify="left", font=("Segoe UI", 8)).pack(anchor="w", padx=8, pady=(0, 8))
+        burst_columns = ("last_seen", "source", "protocol", "port", "events", "destinations")
+        self.burst_tree = ttk.Treeview(
+            bursts_page, columns=burst_columns, show="headings", height=7)
+        for column, title, width in (
+            ("last_seen", "LAST SEEN", 150), ("source", "SOURCE IP", 150),
+            ("protocol", "PROTOCOL", 90), ("port", "DEST PORT", 90),
+            ("events", "DROPS / 60S", 100), ("destinations", "DESTINATIONS", 300),
+        ):
+            self.burst_tree.heading(column, text=title)
+            self.burst_tree.column(column, width=width, anchor="w",
+                                   stretch=(column == "destinations"))
+        self.burst_tree.pack(fill="both", expand=True, padx=4, pady=(0, 8))
+        self._render_bursts()
 
         note = tk.Label(self.body,
                         text="Read-only: monitors new log entries and never changes firewall settings. Firewall packet addresses are shown only in this in-memory list; raw log lines are not retained. SSH uses your local OpenSSH keys and known-hosts checks. Alerts are indicators, not proof of an attack.",
@@ -1184,37 +1237,93 @@ class PentoolkitApp:
             self.alert_count_label.configure(
                 text=f"{len(self.alerts)} ALERTS · {len(visible)} SHOWN")
 
+    def _upsert_burst(self, burst: dict) -> None:
+        self.bursts = [item for item in self.bursts
+                       if item.get("burst_id") != burst.get("burst_id")]
+        self.bursts.append(burst)
+        self.bursts.sort(key=lambda item: item.get("last_seen", ""))
+        self.bursts = self.bursts[-100:]
+
+    def _render_bursts(self) -> None:
+        if self.burst_count_label and self.burst_count_label.winfo_exists():
+            self.burst_count_label.configure(text=f"{len(self.bursts)} CORRELATED BURSTS")
+        if not self.burst_tree or not self.burst_tree.winfo_exists():
+            return
+        for item in self.burst_tree.get_children():
+            self.burst_tree.delete(item)
+        for burst in reversed(self.bursts):
+            destinations = burst.get("destinations", [])
+            destination_text = ", ".join(destinations)
+            hidden_destinations = burst.get("destination_count", 0) - len(destinations)
+            if hidden_destinations > 0:
+                destination_text += f" (+{hidden_destinations} more)"
+            events = str(burst.get("events", 0))
+            if burst.get("events_capped"):
+                events += "+"
+            self.burst_tree.insert("", "end", values=(
+                burst.get("last_seen", "—"), burst.get("source_ip", "—"),
+                burst.get("protocol", "—"), burst.get("destination_port", "—"),
+                events, destination_text or "—"))
+        self._draw_burst_timeline()
+
+    def _draw_burst_timeline(self) -> None:
+        canvas = self.burst_timeline
+        if not canvas or not canvas.winfo_exists():
+            return
+        canvas.delete("all")
+        width = max(240, canvas.winfo_width())
+        height = max(80, canvas.winfo_height())
+        values = self.firewall_correlator.recent_activity(30)
+        top, bottom, horizontal_pad = 10, height - 20, 12
+        usable_height = max(10, bottom - top)
+        usable_width = max(10, width - 2 * horizontal_pad)
+        maximum = max(values, default=0)
+        gap = 2
+        bar_width = max(1, (usable_width - gap * (len(values) - 1)) / len(values))
+        for index, value in enumerate(values):
+            x1 = horizontal_pad + index * (bar_width + gap)
+            bar_height = (usable_height * value / maximum) if maximum else 0
+            if value:
+                canvas.create_rectangle(
+                    x1, bottom - bar_height, x1 + bar_width, bottom,
+                    fill=PALETTE["accent"] if value < maximum else PALETTE["amber"],
+                    outline="")
+        canvas.create_text(horizontal_pad, height - 8, text="30m ago", anchor="w",
+                           fill=PALETTE["muted"], font=("Segoe UI", 7))
+        canvas.create_text(width - horizontal_pad, height - 8, text="now", anchor="e",
+                           fill=PALETTE["muted"], font=("Segoe UI", 7))
+        canvas.create_text(width - horizontal_pad - 40, top + 1,
+                           text=f"peak {maximum}/min", anchor="e",
+                           fill=PALETTE["muted"], font=("Segoe UI", 7))
+
     def _receive_alerts(self, alerts: list[dict]) -> None:
+        new_bursts = []
         for alert in alerts:
             alert.setdefault("source_type", "Web")
+            burst, newly_detected = self.firewall_correlator.observe(alert)
+            if burst:
+                self._upsert_burst(burst)
+                if newly_detected:
+                    new_bursts.append(burst)
         self.alerts.extend(alerts)
         self.alerts = self.alerts[-500:]
         self.alert_count = len(self.alerts)
         self._render_alerts()
+        self._render_bursts()
         self._notify_alerts(alerts)
+        self._queue_firewall_burst_notifications(new_bursts)
         self.status.set(f"{self.alert_count} security indicator(s) in the in-memory alert list")
 
     def _notify_alerts(self, alerts: list[dict]) -> None:
-        if not alerts or not self.notifications_var.get():
+        web_alerts = [alert for alert in alerts
+                      if alert.get("source_type") != "Windows Firewall"]
+        if not web_alerts or not self.notifications_var.get():
             return
         now = time.monotonic()
         if now - self.last_alert_notification < 15:
             return
-        firewall = [alert for alert in alerts
-                    if alert.get("source_type") == "Windows Firewall"]
-        if firewall and len(firewall) == len(alerts):
-            dropped = sum(alert.get("status") == "DROP" for alert in firewall)
-            allowed = len(firewall) - dropped
-            parts = []
-            if dropped:
-                parts.append(f"{dropped} dropped")
-            if allowed:
-                parts.append(f"{allowed} allowed")
-            title = "Windows Firewall activity"
-            message = f"{', '.join(parts)} event(s). Open Attack Monitor to review."
-        else:
-            title = "pentoolkit security alert"
-            message = f"{len(alerts)} new indicator(s). Open Attack Monitor to review."
+        title = "pentoolkit security alert"
+        message = f"{len(web_alerts)} new web-log indicator(s). Open Attack Monitor to review."
         try:
             if self.notifier.notify(title, message):
                 self.last_alert_notification = now
@@ -1222,18 +1331,65 @@ class PentoolkitApp:
             # Notifications are optional; the in-app alert list remains active.
             return
 
+    def _queue_firewall_burst_notifications(self, bursts: list[dict]) -> None:
+        if not bursts or not self.notifications_var.get():
+            return
+        self.pending_firewall_notifications += len(bursts)
+        if self.firewall_notification_after is not None:
+            return
+        elapsed = time.monotonic() - self.last_firewall_notification
+        delay_ms = max(0, int((15 - elapsed) * 1000))
+        self.firewall_notification_after = self.root.after(
+            delay_ms, self._flush_firewall_burst_notification)
+
+    def _flush_firewall_burst_notification(self) -> None:
+        self.firewall_notification_after = None
+        if not self.notifications_var.get() or not self.pending_firewall_notifications:
+            self.pending_firewall_notifications = 0
+            return
+        elapsed = time.monotonic() - self.last_firewall_notification
+        if elapsed < 15:
+            self.firewall_notification_after = self.root.after(
+                max(1, int((15 - elapsed) * 1000)), self._flush_firewall_burst_notification)
+            return
+        count = self.pending_firewall_notifications
+        self.pending_firewall_notifications = 0
+        try:
+            shown = self.notifier.notify(
+                "Correlated Windows Firewall burst",
+                f"{count} repeated-drop burst(s) detected. Review the Correlated bursts tab.")
+            if shown:
+                self.last_firewall_notification = time.monotonic()
+        except Exception:
+            return
+
+    def _cancel_pending_firewall_notifications(self) -> None:
+        if self.firewall_notification_after is not None:
+            try:
+                self.root.after_cancel(self.firewall_notification_after)
+            except Exception:
+                pass
+            self.firewall_notification_after = None
+        self.pending_firewall_notifications = 0
+
     def _notification_preference_changed(self) -> None:
         if not self.notifications_var.get():
+            self._cancel_pending_firewall_notifications()
             self.notifier.close()
 
     def _clear_alerts(self) -> None:
         self.alerts.clear()
+        self.bursts.clear()
+        self.firewall_correlator = FirewallCorrelator(window_seconds=60, threshold=5)
         self.alert_count = 0
+        self._cancel_pending_firewall_notifications()
         self._render_alerts()
+        self._render_bursts()
         self.status.set("Alert list cleared · the log file was not changed")
 
     def _close(self) -> None:
         self.monitor_stop.set()
+        self._cancel_pending_firewall_notifications()
         self.notifier.close()
         self.root.destroy()
 
@@ -1279,11 +1435,13 @@ class PentoolkitApp:
                     self.status.set(event[1])
                 elif event[0] == "monitor_stopped":
                     self._set_monitor_running(False)
+                    self._cancel_pending_firewall_notifications()
                     self.notifier.close()
                     self.status.set("Log monitoring stopped")
                 elif event[0] == "monitor_error":
                     self.monitor_stop.set()
                     self._set_monitor_running(False)
+                    self._cancel_pending_firewall_notifications()
                     self.notifier.close()
                     self.status.set("Could not continue reading the selected log")
                     messagebox.showerror("Monitor stopped", event[1])

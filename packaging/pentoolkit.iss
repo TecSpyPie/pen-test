@@ -3,7 +3,7 @@
 ; Compile with:  iscc packaging\pentoolkit.iss   (produces dist\pentoolkit-setup.exe)
 
 #define MyAppName "pentoolkit"
-#define MyAppVersion "0.3.0"
+#define MyAppVersion "0.4.0"
 #define MyAppPublisher "pentoolkit"
 #define MyAppExeName "pentoolkit.exe"
 

@@ -74,6 +74,8 @@ def classify_firewall_line(line: str, fields: Iterable[str] | None,
         "status": action,
         "source_ip": source_ip,
         "destination_ip": destination_ip,
+        "source_port": source_port,
+        "destination_port": destination_port,
         "confidence": "Recorded firewall event; review context",
     }
 

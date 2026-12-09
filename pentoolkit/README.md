@@ -105,7 +105,10 @@ Windows Defender Firewall `pfirewall.log`; or connect over OpenSSH to read new
 lines from an authorized server log. Firewall mode watches dropped packets by
 default and can optionally include allowed connections. It starts at the end of
 the selected file and watches only new entries. The alert list supports source
-and text filters, and Windows taskbar notifications can be switched off.
+and text filters. The **Correlated bursts** tab charts dropped packets over the
+last 30 minutes and groups five or more drops from one source, protocol, and
+destination port in a 60-second window. New bursts are batched into
+rate-limited Windows taskbar notifications, which can be switched off.
 
 Firewall logging may be disabled by default. To enable it, open **Windows
 Defender Firewall with Advanced Security → Properties → active profile →
@@ -193,7 +196,8 @@ fallback otherwise, so neither tool needs to know the other's internals.
 | `assess.py`          | one-shot orchestrator -> consolidated HTML |
 | `cli.py`             | argparse front-end |
 | `gui.py`             | Windows desktop dashboard and tool controls |
-| `logmonitor.py`      | local web log indicator rules for the desktop alert monitor |
+| `logmonitor.py`      | web-log indicators and Windows Firewall W3C log parsing |
+| `correlation.py`     | bounded 60-second firewall drop correlation and 30-minute activity counts |
 | `windows_notify.py`  | optional Windows taskbar notifications for new monitor alerts |
 | `discovery.py`       | optional small-subnet Nmap host discovery (no port scan) |
 | `defense.py`         | offline periodic-connection and DNS log heuristics |

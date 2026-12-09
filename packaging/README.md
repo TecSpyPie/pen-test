@@ -13,6 +13,8 @@ The installer adds Start Menu shortcuts for **pentoolkit Desktop** and
 tool commands, domain/IPv4/IPv6 options, an offline CTF lab, incoming alerts
 from local web logs, a local Windows Firewall log, or SSH-read server logs,
 plus optional Windows taskbar notifications and filterable in-memory alerts.
+Firewall drops are correlated by source, protocol, and destination port; the
+monitor shows a 30-minute activity chart and batches burst notifications.
 It also provides bounded Nmap host discovery and limited TCP checks, and offline
 network/DNS CSV analysis for possible beaconing and DNS anomalies. Nmap is a
 separate install; the app does not bundle or install it. Firewall monitoring
