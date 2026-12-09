@@ -11,10 +11,17 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+# Git for Windows may be installed without its cmd directory on PATH. Ensure
+# gh can invoke git for repository creation and pushing.
+$gitCmd = Join-Path $env:ProgramFiles "Git\cmd"
+if ((Test-Path (Join-Path $gitCmd "git.exe")) -and ($env:PATH -notlike "*$gitCmd*")) {
+  $env:PATH = "$gitCmd;$env:PATH"
+}
+
 # locate gh
 $gh = (Get-Command gh -ErrorAction SilentlyContinue).Source
 if (-not $gh) { $gh = "$env:ProgramFiles\GitHub CLI\gh.exe" }
-if (-not (Test-Path $gh)) { throw "gh not found; install GitHub CLI (winget install GitHub.cli)" }
+if (-not $gh -or -not (Test-Path $gh)) { throw "gh not found; install GitHub CLI (winget install GitHub.cli)" }
 
 # confirm auth
 & $gh auth status 2>$null
