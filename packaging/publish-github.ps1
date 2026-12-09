@@ -1,10 +1,10 @@
 ﻿# Publish pentoolkit as a GitHub Release.
 # PREREQUISITE (interactive, one-time, YOU run it):  gh auth login
 #
-# Usage:  powershell -File packaging\publish-github.ps1 [-Repo pentoolkit] [-Tag v0.1.0] [-Private]
+# Usage:  powershell -File packaging\publish-github.ps1 [-Repo TecSpyPie/pen-test] [-Tag v0.2.0]
 param(
-  [string]$Repo = "pentoolkit",
-  [string]$Tag  = "v0.1.0",
+  [string]$Repo = "TecSpyPie/pen-test",
+  [string]$Tag  = "v0.2.0",
   [switch]$Private
 )
 $ErrorActionPreference = "Stop"
@@ -27,23 +27,61 @@ if (-not $gh -or -not (Test-Path $gh)) { throw "gh not found; install GitHub CLI
 & $gh auth status 2>$null
 if ($LASTEXITCODE -ne 0) { throw "not authenticated - run:  gh auth login" }
 
-# ensure the exes exist
-foreach ($f in @("dist\pentoolkit.exe","dist\pentoolkit-setup.exe")) {
+# ensure the binaries exist
+$assets = @("dist\pentoolkit.exe", "dist\pentoolkit-desktop.exe", "dist\pentoolkit-setup.exe")
+foreach ($f in $assets) {
   if (-not (Test-Path $f)) { throw "missing $f - build first (packaging\build_exe.ps1)" }
 }
 
-# create the GitHub repo from this local repo and push (skips if it already exists)
-$vis = if ($Private) { "--private" } else { "--public" }
-& $gh repo create $Repo $vis --source . --remote origin --push 2>$null
+# create the repository only if needed, otherwise push the existing checkout
+& $gh repo view $Repo 2>$null
+if ($LASTEXITCODE -ne 0) {
+  $origin = & "$env:ProgramFiles\Git\cmd\git.exe" remote get-url origin 2>$null
+  if ($LASTEXITCODE -eq 0) { throw "GitHub repo $Repo was not found, but origin already points to $origin" }
+  $visibility = if ($Private) { "--private" } else { "--public" }
+  & $gh repo create $Repo $visibility --source . --remote origin --push
+  if ($LASTEXITCODE -ne 0) { throw "Could not create or push repository $Repo" }
+} else {
+  $origin = & "$env:ProgramFiles\Git\cmd\git.exe" remote get-url origin 2>$null
+  $expected = "https://github.com/$Repo.git"
+  if ($LASTEXITCODE -eq 0 -and $origin.TrimEnd('/') -ne $expected.TrimEnd('/')) {
+    throw "origin is $origin; expected $expected"
+  }
+  if ($LASTEXITCODE -ne 0) {
+    & "$env:ProgramFiles\Git\cmd\git.exe" remote add origin $expected
+    if ($LASTEXITCODE -ne 0) { throw "Could not add origin $expected" }
+  }
+  & "$env:ProgramFiles\Git\cmd\git.exe" push -u origin HEAD
+  if ($LASTEXITCODE -ne 0) { throw "Could not push the current branch to $Repo" }
+}
 
-# create (or update) the release and upload both exes as assets
-$notes = "pentoolkit $Tag - standalone CLI (pentoolkit.exe) and per-user Windows installer (pentoolkit-setup.exe). Unsigned; SmartScreen may warn."
+# provide hashes alongside the downloads
+$checksumLines = foreach ($asset in $assets) {
+  $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+  "$hash  $([System.IO.Path]::GetFileName($asset))"
+}
+$checksumPath = "dist\SHA256SUMS.txt"
+$checksumLines | Set-Content -LiteralPath $checksumPath -Encoding ascii
+$assets += $checksumPath
+
+# create (or update) the release and upload all artifacts
+$notesPath = Join-Path $env:TEMP "pentoolkit-$Tag-release-notes.md"
+@"
+# pentoolkit $Tag for Windows
+
+Includes a per-user installer, standalone desktop app, CLI, and SHA-256 checksums. The desktop app provides authorized assessment tools, offline CSV indicators for possible beaconing/DNS anomalies, and local or SSH-read server-log alerts.
+
+Nmap host discovery and TCP checks are bounded and require explicit authorization. The Nmap executable is installed separately. Alerts are heuristic indicators, not proof of compromise.
+
+These downloads are not signed by a trusted Authenticode publisher; Windows may show a SmartScreen or publisher warning.
+"@ | Set-Content -LiteralPath $notesPath -Encoding utf8
 & $gh release view $Tag 2>$null
 if ($LASTEXITCODE -eq 0) {
-  & $gh release upload $Tag "dist\pentoolkit.exe" "dist\pentoolkit-setup.exe" --clobber
+  & $gh release upload $Tag $assets --clobber
 } else {
-  & $gh release create $Tag "dist\pentoolkit.exe" "dist\pentoolkit-setup.exe" --title "pentoolkit $Tag" --notes $notes
+  & $gh release create $Tag $assets --title "pentoolkit $Tag for Windows" --notes-file $notesPath --latest
 }
+if ($LASTEXITCODE -ne 0) { throw "Could not publish release $Tag" }
 
 Write-Host "`nRelease $Tag published. URL:"
 & $gh release view $Tag --json url --jq .url

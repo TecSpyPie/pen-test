@@ -1,6 +1,6 @@
 ﻿"""pentoolkit command-line interface.
 
-Subcommands: start, assess, recon, crawl, scan, report, params, js, discover, ctf.
+Subcommands: start, assess, recon, crawl, scan, report, params, js, discover, defend, ctf.
 Run `pentoolkit <cmd> -h` for details.
 """
 from __future__ import annotations
@@ -13,6 +13,7 @@ from . import __version__
 from .http import HttpClient
 from . import recon as recon_mod
 from . import discovery as discovery_mod
+from . import defense as defense_mod
 from . import scanner as scanner_mod
 from . import ctf as ctf_mod
 from .crawler import Crawler
@@ -232,6 +233,35 @@ def cmd_ports(args) -> int:
     return 0
 
 
+def cmd_defend(args) -> int:
+    try:
+        result = defense_mod.analyze_csv(args.input, max_rows=args.max_rows)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as handle:
+            json.dump(result, handle, indent=2)
+            handle.write("\n")
+        print(f"Wrote {args.out}", file=sys.stderr)
+    if args.format == "json":
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"Offline analysis of {result['source_file']}")
+        print(f"  rows read: {result['rows_read']}  skipped: {result['rows_skipped']}")
+        print(f"  indicators: {result['indicator_count']}")
+        for item in result["indicators"]:
+            if item["type"] == "Possible periodic beaconing":
+                detail = (f"{item['source_ip']} -> {item['destination_ip']}:{item['destination_port']} "
+                          f"({item['events']} events, ~{item['typical_interval_seconds']}s interval)")
+            else:
+                detail = f"{item['source_ip']} queried {item['query']} ({item['events']} event(s))"
+            print(f"  [{item['confidence']}] {item['type']}: {detail}")
+        print(result["notice"])
+    return 0
+
+
 def _write_report(report: Report, path: str) -> None:
     if path.endswith(".html"):
         content = report.to_html()
@@ -250,6 +280,7 @@ def build_parser() -> argparse.ArgumentParser:
   pentoolkit scan https://your-authorized-site.example
   pentoolkit discover 192.168.1.0/24 --confirm-authorized
   pentoolkit ports 192.168.1.10 --ports 22,80,443 --confirm-authorized
+  pentoolkit defend network-events.csv
   pentoolkit ctf encode base64 "hello"  (offline)
 
 Use only on systems you own or have permission to assess. `start` guides you
@@ -340,6 +371,14 @@ through the recommended low-impact assessment and saves an HTML report."""
     ports.add_argument("--confirm-authorized", action="store_true", required=True,
                        help="confirm you own or are authorized to scan this host")
     ports.set_defaults(func=cmd_ports)
+
+    defend = sub.add_parser("defend", help="offline beaconing/DNS indicators from a CSV log")
+    defend.add_argument("input", help="local CSV with timestamp and source_ip columns")
+    defend.add_argument("--format", choices=("text", "json"), default="text")
+    defend.add_argument("--out", help="also save JSON indicators to this path")
+    defend.add_argument("--max-rows", type=int, default=defense_mod.MAX_ROWS,
+                        help=f"maximum rows to read (default {defense_mod.MAX_ROWS})")
+    defend.set_defaults(func=cmd_defend)
 
     c = sub.add_parser("ctf", help="encoders, hashing, hash identification")
     c.add_argument("action", choices=["encode", "decode", "hash", "identify"])

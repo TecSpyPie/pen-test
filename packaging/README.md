@@ -12,7 +12,8 @@ The installer adds Start Menu shortcuts for **pentoolkit Desktop** and
 **Command-line help**. The desktop app includes the assessment flow, all existing
 tool commands, domain/IPv4/IPv6 options, an offline CTF lab, incoming alerts
 from local or SSH-read server logs, and optional Nmap host discovery and limited
-TCP checks. Nmap is a separate install; the app does not bundle or install it.
+TCP checks. The Toolbox also analyzes network/DNS CSV logs offline for possible
+beaconing and DNS anomalies. Nmap is a separate install; the app does not bundle or install it.
 From a new PowerShell window, run `pentoolkit start` for the guided CLI flow.
 
 ## Rebuild from source

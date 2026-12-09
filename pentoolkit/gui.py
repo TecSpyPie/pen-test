@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import __version__, assess as assess_mod, ctf as ctf_mod
+from . import __version__, assess as assess_mod, ctf as ctf_mod, defense
 from . import discovery, jsanalysis, logmonitor, params as params_mod, recon, scanner
 from .crawler import Crawler
 from .http import HttpClient
@@ -501,6 +501,7 @@ class PentoolkitApp:
         bottom.pack(fill="x", padx=16, pady=(0, 12))
         self._button(bottom, "Export findings JSON…", self._export_findings_file).pack(side="left")
         self._button(bottom, "Save tool output…", self._save_tool_output).pack(side="left", padx=8)
+        self._button(bottom, "Analyze network CSV…", self._analyze_network_csv).pack(side="left")
 
         discovery_card = self._card(content)
         discovery_card.pack(fill="x", pady=(0, 12))
@@ -743,6 +744,31 @@ class PentoolkitApp:
         if destination:
             Path(destination).write_text(self.tool_output.get("1.0", "end-1c"), encoding="utf-8")
             self.status.set(f"Tool output saved to {destination}")
+
+    def _analyze_network_csv(self) -> None:
+        if self.tool_running or self.running:
+            messagebox.showinfo("Tool is running", "Wait for the current network task to finish first.")
+            return
+        source = filedialog.askopenfilename(
+            title="Choose a local network or DNS events CSV",
+            filetypes=(("CSV files", "*.csv"), ("All files", "*.*")))
+        if not source:
+            return
+        self.tool_running = True
+        self.last_tool_output = f"Analyzing {Path(source).name} offline…"
+        if self.active_page == "Toolbox" and hasattr(self, "tool_output"):
+            self.tool_output.delete("1.0", "end")
+            self.tool_output.insert("1.0", self.last_tool_output)
+        self.status.set("Analyzing local CSV · no network requests")
+        thread = threading.Thread(target=self._defense_worker, args=(source,), daemon=True)
+        thread.start()
+
+    def _defense_worker(self, source: str) -> None:
+        try:
+            data = defense.analyze_csv(source)
+            self.events.put(("defense_complete", data))
+        except Exception as exc:
+            self.events.put(("tool_error", str(exc)))
 
     def _show_monitor(self) -> None:
         heading = tk.Frame(self.body, bg=PALETTE["bg"])
@@ -1062,6 +1088,14 @@ class PentoolkitApp:
                         self.tool_output.delete("1.0", "end")
                         self.tool_output.insert("1.0", self.last_tool_output)
                     self.status.set(f"{event[1]} finished · output is local")
+                elif event[0] == "defense_complete":
+                    self.tool_running = False
+                    self.last_tool_output = json.dumps(event[1], indent=2, ensure_ascii=False)
+                    if (self.active_page == "Toolbox" and hasattr(self, "tool_output")
+                            and self.tool_output.winfo_exists()):
+                        self.tool_output.delete("1.0", "end")
+                        self.tool_output.insert("1.0", self.last_tool_output)
+                    self.status.set(f"Offline log analysis complete · {event[1]['indicator_count']} indicator(s)")
                 elif event[0] == "tool_error":
                     self.tool_running = False
                     self.last_tool_output = f"Tool failed: {event[1]}"

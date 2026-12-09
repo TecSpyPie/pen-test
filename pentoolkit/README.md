@@ -19,7 +19,9 @@ arguments shows the quick-start commands and help.
 
 The installer also adds a desktop app with a dashboard, target-type and request
 options, buttons for each toolkit command, a local log alert monitor, and an
-offline CTF lab. Launch **pentoolkit Desktop** from the Start Menu.
+offline CTF lab. Launch **pentoolkit Desktop** from the Start Menu. The Toolbox
+can also analyze a local network/DNS events CSV for possible beaconing and DNS
+anomalies, entirely offline.
 The target selector supports domains, IPv4, and IPv6; choose HTTP or HTTPS,
 page cap, request delay, and timeout before running a tool.
 
@@ -106,6 +108,23 @@ flags common probe and injection patterns and keeps a bounded in-memory alert
 list. Alerts are heuristic indicators for review, not confirmation of a
 compromise. Raw log lines and source IPs are not retained.
 
+### defend - offline network/DNS log analysis
+
+```
+pentoolkit defend network-events.csv
+pentoolkit defend network-events.csv --format json --out indicators.json
+```
+Reads a local CSV only. It flags regularly timed connections (at least six
+events, 10-second to 1-hour median intervals, low interval jitter) and
+unusually long or high-entropy DNS names. These are heuristics for investigation,
+not evidence that a machine is compromised. It does not contact any host or
+execute data from the log.
+
+The input needs a header with timestamp/time and source_ip/src_ip. Optional
+columns include destination_ip/dst_ip, destination_port/dst_port, protocol, and
+dns_query/query. A synthetic input file is included at
+`pentoolkit/examples/network-events.csv`.
+
 ### discover - Nmap live-host discovery
 
 ```
@@ -163,6 +182,7 @@ fallback otherwise, so neither tool needs to know the other's internals.
 | `gui.py`             | Windows desktop dashboard and tool controls |
 | `logmonitor.py`      | local web log indicator rules for the desktop alert monitor |
 | `discovery.py`       | optional small-subnet Nmap host discovery (no port scan) |
+| `defense.py`         | offline periodic-connection and DNS log heuristics |
 
 ## Tests
 
