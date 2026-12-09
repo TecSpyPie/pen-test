@@ -100,13 +100,26 @@ generic `key=...` assignments). Secret values are reported only as
 `[REDACTED_SECRET]` - never echoed.
 ### Desktop incoming attack alerts
 
-The Windows desktop app can watch a selected local IIS, Apache, or Nginx access
-log, or connect over OpenSSH to read new lines from an authorized server log.
+The Windows desktop app can watch a local IIS, Apache, or Nginx access log; a
+Windows Defender Firewall `pfirewall.log`; or connect over OpenSSH to read new
+lines from an authorized server log. Firewall mode watches dropped packets by
+default and can optionally include allowed connections. It starts at the end of
+the selected file and watches only new entries. The alert list supports source
+and text filters, and Windows taskbar notifications can be switched off.
+
+Firewall logging may be disabled by default. To enable it, open **Windows
+Defender Firewall with Advanced Security → Properties → active profile →
+Logging → Customize**, then turn on **Log dropped packets**. Optionally enable
+successful connections. The default log path is
+`%WINDIR%\System32\LogFiles\Firewall\pfirewall.log`; choose a custom path if
+your account cannot read it. pentoolkit only reads the file and does not change
+firewall settings. See Microsoft's [firewall logging guide](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/configure-logging).
+
 Remote mode uses key/agent authentication, strict known-host checking, and a
-read-only `tail -F`; it does not open a shell or save credentials. The monitor
-flags common probe and injection patterns and keeps a bounded in-memory alert
-list. Alerts are heuristic indicators for review, not confirmation of a
-compromise. Raw log lines and source IPs are not retained.
+read-only `tail -F`; it does not open a shell or save credentials. Web-log alerts
+discard raw lines and source IPs. Firewall addresses are shown in the bounded
+in-memory alert list and are never written by the monitor. All alerts are
+heuristic indicators for review, not proof of compromise.
 
 ### defend - offline network/DNS log analysis
 
@@ -181,6 +194,7 @@ fallback otherwise, so neither tool needs to know the other's internals.
 | `cli.py`             | argparse front-end |
 | `gui.py`             | Windows desktop dashboard and tool controls |
 | `logmonitor.py`      | local web log indicator rules for the desktop alert monitor |
+| `windows_notify.py`  | optional Windows taskbar notifications for new monitor alerts |
 | `discovery.py`       | optional small-subnet Nmap host discovery (no port scan) |
 | `defense.py`         | offline periodic-connection and DNS log heuristics |
 

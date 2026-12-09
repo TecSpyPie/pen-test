@@ -1,10 +1,10 @@
 ﻿# Publish pentoolkit as a GitHub Release.
 # PREREQUISITE (interactive, one-time, YOU run it):  gh auth login
 #
-# Usage:  powershell -File packaging\publish-github.ps1 [-Repo TecSpyPie/pen-test] [-Tag v0.2.0]
+# Usage:  powershell -File packaging\publish-github.ps1 [-Repo TecSpyPie/pen-test] [-Tag v0.3.0]
 param(
   [string]$Repo = "TecSpyPie/pen-test",
-  [string]$Tag  = "v0.2.0",
+  [string]$Tag  = "v0.3.0",
   [switch]$Private
 )
 $ErrorActionPreference = "Stop"
@@ -80,7 +80,7 @@ $notesPath = Join-Path $env:TEMP "pentoolkit-$Tag-release-notes.md"
 @"
 # pentoolkit $Tag for Windows
 
-Includes a per-user installer, standalone desktop app, CLI, and SHA-256 checksums. The desktop app provides authorized assessment tools, offline CSV indicators for possible beaconing/DNS anomalies, and local or SSH-read server-log alerts.
+Includes a per-user installer, standalone desktop app, CLI, and SHA-256 checksums. The desktop app provides authorized assessment tools, offline CSV indicators for possible beaconing/DNS anomalies, filterable Windows Firewall and web-log alerts, and optional taskbar notifications.
 
 Nmap host discovery and TCP checks are bounded and require explicit authorization. The Nmap executable is installed separately. Alerts are heuristic indicators, not proof of compromise.
 

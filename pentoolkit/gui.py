@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 import tkinter as tk
@@ -21,6 +22,7 @@ from .crawler import Crawler
 from .http import HttpClient
 from .prioritize import prioritize
 from .report import Finding, Report
+from .windows_notify import WindowsNotifier
 
 
 PALETTE = {
@@ -67,8 +69,18 @@ class PentoolkitApp:
         self.alert_tree: ttk.Treeview | None = None
         self.alert_count = 0
         self.alerts: list[dict] = []
+        self.alert_filter_var = tk.StringVar(value="All")
+        self.alert_search_var = tk.StringVar()
+        self.notifications_var = tk.BooleanVar(value=True)
+        self.include_allowed_var = tk.BooleanVar(value=False)
+        self.last_alert_notification = 0.0
+        self.notifier = WindowsNotifier(root)
+        self.include_allowed_checkbox: tk.Checkbutton | None = None
         self.monitor_path_var = tk.StringVar()
-        self.monitor_mode_var = tk.StringVar(value="Local log")
+        self.firewall_path_var = tk.StringVar(value=str(
+            Path(os.environ.get("WINDIR", r"C:\Windows")) /
+            "System32" / "LogFiles" / "Firewall" / "pfirewall.log"))
+        self.monitor_mode_var = tk.StringVar(value="Web server log")
         self.ssh_target_var = tk.StringVar()
         self.ssh_log_path_var = tk.StringVar(value="/var/log/nginx/access.log")
         self.discovery_cidr_var = tk.StringVar()
@@ -775,17 +787,17 @@ class PentoolkitApp:
         heading.pack(fill="x", pady=(2, 13))
         self._label(heading, "Incoming attack alerts", size=22, bold=True,
                     bg=PALETTE["bg"]).pack(anchor="w")
-        tk.Label(heading, text="Watch a local IIS, Apache, or Nginx access log for new suspicious requests.",
+        tk.Label(heading, text="Watch local web or Windows Firewall logs, or read a web log over SSH.",
                  bg=PALETTE["bg"], fg=PALETTE["muted"], font=("Segoe UI", 10)).pack(
                      anchor="w", pady=(4, 0))
 
         source = self._card(self.body)
         source.pack(fill="x", pady=(0, 12))
-        self._label(source, "LOCAL LOG SOURCE", size=8, color=PALETTE["accent"], bold=True).pack(
+        self._label(source, "LOG SOURCE", size=8, color=PALETTE["accent"], bold=True).pack(
             anchor="w", padx=16, pady=(12, 7))
         modes = tk.Frame(source, bg=PALETTE["card"])
         modes.pack(fill="x", padx=13, pady=(0, 8))
-        for text in ("Local log", "SSH server"):
+        for text in ("Web server log", "Windows Firewall", "SSH server"):
             tk.Radiobutton(modes, text=text, value=text, variable=self.monitor_mode_var,
                            command=self._render_monitor_source, bg=PALETTE["card"],
                            fg=PALETTE["muted"], activebackground=PALETTE["card"],
@@ -802,6 +814,12 @@ class PentoolkitApp:
         self.monitor_stop_button = self._button(controls, "Stop", self._stop_monitor)
         self.monitor_stop_button.pack(side="left", padx=(8, 0))
         self.monitor_stop_button.configure(state="disabled")
+        tk.Checkbutton(controls, text="Windows notifications", variable=self.notifications_var,
+                       command=self._notification_preference_changed,
+                       bg=PALETTE["card"], fg=PALETTE["muted"],
+                       activebackground=PALETTE["card"], activeforeground=PALETTE["text"],
+                       selectcolor=PALETTE["card2"], font=("Segoe UI", 9)).pack(
+                           side="left", padx=(14, 0))
         self.monitor_state_label = tk.Label(source, text="●  NOT MONITORING", bg=PALETTE["card"],
                                             fg=PALETTE["muted"], font=("Segoe UI", 8, "bold"))
         self.monitor_state_label.pack(anchor="w", padx=16, pady=(0, 12))
@@ -816,6 +834,20 @@ class PentoolkitApp:
                                           fg=PALETTE["amber"], font=("Segoe UI", 9, "bold"))
         self.alert_count_label.pack(side="left")
         self._button(bar, "Clear", self._clear_alerts).pack(side="right")
+        filter_bar = tk.Frame(alerts, bg=PALETTE["card"])
+        filter_bar.pack(fill="x", padx=14, pady=(0, 8))
+        tk.Label(filter_bar, text="Source", bg=PALETTE["card"], fg=PALETTE["muted"],
+                 font=("Segoe UI", 8)).pack(side="left", padx=(0, 6))
+        filter_box = ttk.Combobox(filter_bar, textvariable=self.alert_filter_var,
+                                  values=("All", "Web", "Windows Firewall"),
+                                  state="readonly", width=18)
+        filter_box.pack(side="left")
+        filter_box.bind("<<ComboboxSelected>>", lambda _event: self._render_alerts())
+        tk.Label(filter_bar, text="Search", bg=PALETTE["card"], fg=PALETTE["muted"],
+                 font=("Segoe UI", 8)).pack(side="left", padx=(14, 6))
+        search_box = self._entry(filter_bar, self.alert_search_var)
+        search_box.pack(side="left", fill="x", expand=True, ipady=6)
+        search_box.bind("<KeyRelease>", lambda _event: self._render_alerts())
         columns = ("time", "indicator", "method", "path", "status")
         self.alert_tree = ttk.Treeview(alerts, columns=columns, show="headings", height=9)
         for column, title, width in (
@@ -827,11 +859,10 @@ class PentoolkitApp:
             self.alert_tree.column(column, width=width, anchor="w",
                                    stretch=(column == "path"))
         self.alert_tree.pack(fill="both", expand=True, padx=12, pady=(0, 12))
-        for alert in self.alerts:
-            self._insert_alert(alert)
+        self._render_alerts()
 
         note = tk.Label(self.body,
-                        text="Read-only: monitors new log entries only. It stores no raw lines or source IPs. SSH uses your local OpenSSH keys and known-hosts checks; no credentials are saved. Alerts are heuristics for review, not confirmed attacks.",
+                        text="Read-only: monitors new log entries and never changes firewall settings. Firewall packet addresses are shown only in this in-memory list; raw log lines are not retained. SSH uses your local OpenSSH keys and known-hosts checks. Alerts are indicators, not proof of an attack.",
                         bg=PALETTE["bg"], fg=PALETTE["muted"], justify="left",
                         wraplength=900, font=("Segoe UI", 8))
         note.pack(anchor="w", pady=(8, 0))
@@ -839,11 +870,29 @@ class PentoolkitApp:
     def _render_monitor_source(self) -> None:
         for child in self.monitor_source_fields.winfo_children():
             child.destroy()
-        if self.monitor_mode_var.get() == "Local log":
+        self.include_allowed_checkbox = None
+        mode = self.monitor_mode_var.get()
+        if mode == "Web server log":
             self._entry(self.monitor_source_fields, self.monitor_path_var).pack(
                 side="left", fill="x", expand=True, ipady=8)
             self._button(self.monitor_source_fields, "Browse…", self._browse_log).pack(
                 side="left", padx=(8, 0))
+        elif mode == "Windows Firewall":
+            self._entry(self.monitor_source_fields, self.firewall_path_var).pack(
+                side="left", fill="x", expand=True, ipady=8)
+            self._button(self.monitor_source_fields, "Browse…", self._browse_firewall_log).pack(
+                side="left", padx=(8, 0))
+            self.include_allowed_checkbox = tk.Checkbutton(
+                self.monitor_source_fields, text="Include allowed connections",
+                variable=self.include_allowed_var, bg=PALETTE["card"],
+                fg=PALETTE["muted"], activebackground=PALETTE["card"],
+                activeforeground=PALETTE["text"], selectcolor=PALETTE["card2"],
+                font=("Segoe UI", 8))
+            self.include_allowed_checkbox.pack(side="left", padx=(10, 0))
+            tk.Label(self.monitor_source_fields,
+                     text="Default log: %WINDIR%\\System32\\LogFiles\\Firewall\\pfirewall.log. Enable dropped-packet logging in Firewall Properties > active profile > Logging; this app does not change firewall settings.",
+                     bg=PALETTE["card"], fg=PALETTE["muted"], font=("Segoe UI", 8),
+                     wraplength=880, justify="left").pack(anchor="w", pady=(7, 0))
         else:
             tk.Label(self.monitor_source_fields, text="user@server or SSH host alias",
                      bg=PALETTE["card"], fg=PALETTE["muted"],
@@ -868,11 +917,35 @@ class PentoolkitApp:
         if path:
             self.monitor_path_var.set(path)
 
+    def _browse_firewall_log(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Choose a Windows Defender Firewall log",
+            filetypes=(("Firewall logs", "*.log *.txt"), ("All files", "*.*")))
+        if path:
+            self.firewall_path_var.set(path)
+
     def _start_monitor(self) -> None:
         if self.monitor_thread and self.monitor_thread.is_alive():
             return
-        if self.monitor_mode_var.get() == "SSH server":
+        mode = self.monitor_mode_var.get()
+        if mode == "SSH server":
             self._start_ssh_monitor()
+            return
+        if mode == "Windows Firewall":
+            path = Path(self.firewall_path_var.get()).expanduser()
+            if not path.is_file():
+                messagebox.showerror(
+                    "Firewall log not found",
+                    "Choose an existing Windows Firewall log. Firewall logging may need to be enabled in Windows Firewall Properties.")
+                return
+            self.monitor_stop.clear()
+            include_allowed = self.include_allowed_var.get()
+            self.status.set(f"Monitoring new Windows Firewall entries in {path}")
+            self._set_monitor_running(True)
+            self.monitor_thread = threading.Thread(
+                target=self._watch_firewall_log,
+                args=(path, include_allowed), daemon=True)
+            self.monitor_thread.start()
             return
         path = Path(self.monitor_path_var.get()).expanduser()
         if not path.is_file():
@@ -883,6 +956,58 @@ class PentoolkitApp:
         self._set_monitor_running(True)
         self.monitor_thread = threading.Thread(target=self._watch_log, args=(path,), daemon=True)
         self.monitor_thread.start()
+
+    def _watch_firewall_log(self, path: Path, include_allowed: bool) -> None:
+        try:
+            initial_stat = path.stat()
+            identity = initial_stat.st_ino
+            offset = initial_stat.st_size
+            pending = ""
+            fields: list[str] | None = None
+            with path.open("rb") as stream:
+                header = stream.read(65536).decode("utf-8", errors="replace")
+            for header_line in header.splitlines():
+                if header_line.lower().startswith("#fields:"):
+                    fields = header_line.split(":", 1)[1].split()
+            required = {"date", "time", "action", "protocol", "src-ip", "dst-ip",
+                        "src-port", "dst-port"}
+            if not fields or not required.issubset({name.lower() for name in fields}):
+                raise RuntimeError("This file does not have the expected Windows Firewall #Fields header.")
+
+            self.events.put(("monitor_status", f"Watching new Windows Firewall entries in {path}"))
+            while not self.monitor_stop.wait(0.4):
+                stat = path.stat()
+                if stat.st_ino != identity or stat.st_size < offset:
+                    identity = stat.st_ino
+                    offset = 0
+                    pending = ""
+                    fields = None
+                with path.open("rb") as stream:
+                    stream.seek(offset)
+                    chunk = stream.read(65536)
+                    offset = stream.tell()
+                if not chunk:
+                    continue
+                pending += chunk.decode("utf-8", errors="replace")
+                pieces = pending.splitlines(keepends=True)
+                pending = ""
+                if pieces and not pieces[-1].endswith(("\n", "\r")):
+                    pending = pieces.pop()
+                found = []
+                for raw_line in pieces:
+                    line = raw_line.rstrip("\r\n")
+                    if line.lower().startswith("#fields:"):
+                        fields = line.split(":", 1)[1].split()
+                        continue
+                    alert = logmonitor.classify_firewall_line(
+                        line, fields, include_allowed=include_allowed)
+                    if alert:
+                        found.append(alert)
+                if found:
+                    self.events.put(("alerts", found[-250:]))
+            self.events.put(("monitor_stopped",))
+        except Exception as exc:
+            self.events.put(("monitor_error", str(exc)))
 
     def _start_ssh_monitor(self) -> None:
         host = self.ssh_target_var.get().strip()
@@ -977,6 +1102,8 @@ class PentoolkitApp:
             self.monitor_state_label.configure(
                 text="●  MONITORING NEW LOG ENTRIES" if active else "●  NOT MONITORING",
                 fg=PALETTE["accent"] if active else PALETTE["muted"])
+        if self.include_allowed_checkbox and self.include_allowed_checkbox.winfo_exists():
+            self.include_allowed_checkbox.configure(state="disabled" if active else "normal")
 
     def _stop_monitor(self) -> None:
         self.monitor_stop.set()
@@ -1037,33 +1164,77 @@ class PentoolkitApp:
                 alert.get("time", "—"), alert.get("indicator", "Potential probe"),
                 alert.get("method", "—"), alert.get("path", "—"), alert.get("status", "—")))
 
+    def _render_alerts(self) -> None:
+        if not self.alert_tree or not self.alert_tree.winfo_exists():
+            return
+        source_filter = self.alert_filter_var.get()
+        query = self.alert_search_var.get().strip().casefold()
+        visible = []
+        for alert in self.alerts:
+            if source_filter != "All" and alert.get("source_type", "Web") != source_filter:
+                continue
+            if query and query not in " ".join(str(value) for value in alert.values()).casefold():
+                continue
+            visible.append(alert)
+        for item in self.alert_tree.get_children():
+            self.alert_tree.delete(item)
+        for alert in visible:
+            self._insert_alert(alert)
+        if hasattr(self, "alert_count_label") and self.alert_count_label.winfo_exists():
+            self.alert_count_label.configure(
+                text=f"{len(self.alerts)} ALERTS · {len(visible)} SHOWN")
+
     def _receive_alerts(self, alerts: list[dict]) -> None:
+        for alert in alerts:
+            alert.setdefault("source_type", "Web")
         self.alerts.extend(alerts)
         self.alerts = self.alerts[-500:]
         self.alert_count = len(self.alerts)
-        if self.active_page == "Attack Monitor" and self.alert_tree:
-            for alert in alerts:
-                self._insert_alert(alert)
-            if hasattr(self, "alert_count_label") and self.alert_count_label.winfo_exists():
-                self.alert_count_label.configure(text=f"{self.alert_count} ALERTS")
-            # Keep the UI bounded even if a log contains a large burst.
-            rows = self.alert_tree.get_children()
-            for item in rows[:-500]:
-                self.alert_tree.delete(item)
-        self.status.set(f"{self.alert_count} potential attack indicator(s) seen in the local log")
+        self._render_alerts()
+        self._notify_alerts(alerts)
+        self.status.set(f"{self.alert_count} security indicator(s) in the in-memory alert list")
+
+    def _notify_alerts(self, alerts: list[dict]) -> None:
+        if not alerts or not self.notifications_var.get():
+            return
+        now = time.monotonic()
+        if now - self.last_alert_notification < 15:
+            return
+        firewall = [alert for alert in alerts
+                    if alert.get("source_type") == "Windows Firewall"]
+        if firewall and len(firewall) == len(alerts):
+            dropped = sum(alert.get("status") == "DROP" for alert in firewall)
+            allowed = len(firewall) - dropped
+            parts = []
+            if dropped:
+                parts.append(f"{dropped} dropped")
+            if allowed:
+                parts.append(f"{allowed} allowed")
+            title = "Windows Firewall activity"
+            message = f"{', '.join(parts)} event(s). Open Attack Monitor to review."
+        else:
+            title = "pentoolkit security alert"
+            message = f"{len(alerts)} new indicator(s). Open Attack Monitor to review."
+        try:
+            if self.notifier.notify(title, message):
+                self.last_alert_notification = now
+        except Exception:
+            # Notifications are optional; the in-app alert list remains active.
+            return
+
+    def _notification_preference_changed(self) -> None:
+        if not self.notifications_var.get():
+            self.notifier.close()
 
     def _clear_alerts(self) -> None:
         self.alerts.clear()
         self.alert_count = 0
-        if self.alert_tree:
-            for item in self.alert_tree.get_children():
-                self.alert_tree.delete(item)
-        if hasattr(self, "alert_count_label"):
-            self.alert_count_label.configure(text="0 ALERTS")
+        self._render_alerts()
         self.status.set("Alert list cleared · the log file was not changed")
 
     def _close(self) -> None:
         self.monitor_stop.set()
+        self.notifier.close()
         self.root.destroy()
 
     def _poll_events(self) -> None:
@@ -1108,12 +1279,14 @@ class PentoolkitApp:
                     self.status.set(event[1])
                 elif event[0] == "monitor_stopped":
                     self._set_monitor_running(False)
-                    self.status.set("Local log monitoring stopped")
+                    self.notifier.close()
+                    self.status.set("Log monitoring stopped")
                 elif event[0] == "monitor_error":
                     self.monitor_stop.set()
                     self._set_monitor_running(False)
-                    self.status.set("Could not continue reading the local log")
-                    messagebox.showerror("Log monitor stopped", event[1])
+                    self.notifier.close()
+                    self.status.set("Could not continue reading the selected log")
+                    messagebox.showerror("Monitor stopped", event[1])
                 elif event[0] == "alerts":
                     self._receive_alerts(event[1])
         except queue.Empty:

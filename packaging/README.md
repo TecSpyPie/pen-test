@@ -11,9 +11,12 @@ Three artefacts land in `dist\`:
 The installer adds Start Menu shortcuts for **pentoolkit Desktop** and
 **Command-line help**. The desktop app includes the assessment flow, all existing
 tool commands, domain/IPv4/IPv6 options, an offline CTF lab, incoming alerts
-from local or SSH-read server logs, and optional Nmap host discovery and limited
-TCP checks. The Toolbox also analyzes network/DNS CSV logs offline for possible
-beaconing and DNS anomalies. Nmap is a separate install; the app does not bundle or install it.
+from local web logs, a local Windows Firewall log, or SSH-read server logs,
+plus optional Windows taskbar notifications and filterable in-memory alerts.
+It also provides bounded Nmap host discovery and limited TCP checks, and offline
+network/DNS CSV analysis for possible beaconing and DNS anomalies. Nmap is a
+separate install; the app does not bundle or install it. Firewall monitoring
+does not enable or change firewall logging; see the [Windows logging guide](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/configure-logging).
 From a new PowerShell window, run `pentoolkit start` for the guided CLI flow.
 
 ## Rebuild from source

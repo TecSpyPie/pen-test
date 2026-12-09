@@ -6,6 +6,7 @@ line or source IP, and its matches are indicators for review, not proof of attac
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import datetime
 from typing import Iterable
 from urllib.parse import unquote
@@ -31,6 +32,57 @@ _RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Scanner or probe signature", re.compile(
         r"(?:\bsqlmap\b|\bnikto\b|\bnuclei\b|\bzgrab\b|\bmasscan\b)")),
 )
+
+
+def classify_firewall_line(line: str, fields: Iterable[str] | None,
+                          include_allowed: bool = False) -> dict | None:
+    """Summarize one Windows Defender Firewall W3C log row.
+
+    The raw row is not returned. By default only DROP events create alerts;
+    callers can opt in to ALLOW rows to observe successful connections too.
+    """
+    raw = line.strip()
+    if not raw or raw.startswith("#") or not fields:
+        return None
+    names = [name.lower() for name in fields]
+    values = raw.split()
+    if len(values) < len(names):
+        return None
+    entry = dict(zip(names, values))
+    action = _safe_log_field(entry.get("action", ""), 16).upper()
+    if action != "DROP" and not (include_allowed and action == "ALLOW"):
+        return None
+
+    source_ip = _safe_log_field(entry.get("src-ip", ""), 64)
+    destination_ip = _safe_log_field(entry.get("dst-ip", ""), 64)
+    if not source_ip or not destination_ip or source_ip == "-" or destination_ip == "-":
+        return None
+    protocol = _safe_log_field(entry.get("protocol", ""), 16).upper()
+    protocol = {"6": "TCP", "17": "UDP", "1": "ICMP"}.get(protocol, protocol or "?")
+    source_port = _safe_log_field(entry.get("src-port", ""), 8)
+    destination_port = _safe_log_field(entry.get("dst-port", ""), 8)
+    date = _safe_log_field(entry.get("date", ""), 16)
+    clock = _safe_log_field(entry.get("time", ""), 16)
+    indicator = "Windows Firewall dropped traffic" if action == "DROP" else "Windows Firewall allowed connection"
+    path = f"{source_ip}:{source_port} -> {destination_ip}:{destination_port}"
+    return {
+        "source_type": "Windows Firewall",
+        "time": f"{date} {clock}".strip() or datetime.now().strftime("%H:%M:%S"),
+        "indicator": indicator,
+        "method": protocol,
+        "path": path[:180],
+        "status": action,
+        "source_ip": source_ip,
+        "destination_ip": destination_ip,
+        "confidence": "Recorded firewall event; review context",
+    }
+
+
+def _safe_log_field(value: str, limit: int) -> str:
+    return "".join(
+        character for character in str(value)
+        if unicodedata.category(character) not in {"Cc", "Cf", "Zl", "Zp"}
+    ).strip()[:limit]
 
 
 def classify_log_line(line: str, fields: Iterable[str] | None = None) -> dict | None:
