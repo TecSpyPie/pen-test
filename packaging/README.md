@@ -37,6 +37,16 @@ cues rather than confirmed vulnerabilities; no path match is not proof of missin
 test coverage. External `$ref` files are not fetched. PyYAML is bundled in the
 desktop executable for YAML imports.
 
+Import two API spec versions and use **Compare API specs…** to create a local
+comparison in the **API Diffs** tab. It records route additions/removals, auth and
+server changes, request/response parameters and fields, response types and status
+codes, plus documentation edits. New unauthenticated write routes and sensitive
+field additions receive manual review cues. Breaking changes are potential client
+compatibility issues, not runtime findings. Saved comparisons appear in the
+combined HTML report; scope-filtered and incomplete schemas are called out.
+If a saved contract predates the current inventory format, reimport both source
+files to compare response and authorization-scope details.
+
 ## Rebuild from source
 
 Prereqs (one-time): `python -m pip install pyinstaller pyyaml` and Inno Setup 6

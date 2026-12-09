@@ -33,6 +33,7 @@ PLACEHOLDER_HOST_RE = re.compile(r"[{}]")
 MAX_OPERATIONS = 5000
 MAX_PARAMETERS = 100
 MAX_SCHEMA_FIELDS = 100
+INVENTORY_VERSION = 2
 
 
 def _text(value, limit: int = 500) -> str:
@@ -156,6 +157,41 @@ def _pointer(document: dict, ref: str):
     return current
 
 
+def _has_external_refs(document: dict, value=None) -> bool:
+    """Detect external refs without fetching them or expanding YAML alias cycles."""
+    stack = [document if value is None else value]
+    seen_objects = set()
+    seen_refs = set()
+    visited = 0
+    while stack:
+        current = stack.pop()
+        visited += 1
+        if visited > 2_000:
+            return True
+        if isinstance(current, dict):
+            identity = id(current)
+            if identity in seen_objects:
+                continue
+            seen_objects.add(identity)
+            ref = current.get("$ref")
+            if isinstance(ref, str):
+                if not ref.startswith("#"):
+                    return True
+                if ref.startswith("#/") and ref not in seen_refs:
+                    seen_refs.add(ref)
+                    target = _pointer(document, ref)
+                    if isinstance(target, (dict, list)):
+                        stack.append(target)
+            stack.extend(current.values())
+        elif isinstance(current, list):
+            identity = id(current)
+            if identity in seen_objects:
+                continue
+            seen_objects.add(identity)
+            stack.extend(current)
+    return False
+
+
 def _resolve(document: dict, value, depth: int = 0, seen: set[str] | None = None):
     if not isinstance(value, dict) or "$ref" not in value or depth >= 16:
         return value
@@ -217,21 +253,31 @@ def _schema_fields(document: dict, schema, prefix: str = "", depth: int = 0,
         for child in schema.get(variant, []) if isinstance(schema.get(variant), list) else []:
             fields.extend(_schema_fields(document, child, prefix, depth + 1, seen))
             fields = fields[:MAX_SCHEMA_FIELDS]
+    items_schema = schema.get("items")
+    if isinstance(items_schema, dict):
+        item_prefix = f"{prefix}[]" if prefix else "[]"
+        fields.extend(_schema_fields(document, items_schema, item_prefix, depth + 1, seen))
+        fields = fields[:MAX_SCHEMA_FIELDS]
     return fields
 
 
-def _security(document: dict, operation: dict) -> tuple[str, list[str]]:
+def _security(document: dict, operation: dict) -> tuple[str, list[str], list[str]]:
     marker = object()
     requirements = operation.get("security", document.get("security", marker))
     if requirements is marker or not isinstance(requirements, list):
-        return "Not declared", []
+        return "Not declared", [], []
     if not requirements:
-        return "Anonymous allowed", []
-    names = sorted({str(name) for requirement in requirements if isinstance(requirement, dict)
-                    for name in requirement})
-    if any(not requirement for requirement in requirements if isinstance(requirement, dict)):
-        return "Anonymous allowed", names
-    return "Required", [_text(name, 100) for name in names[:30]]
+        return "Anonymous allowed", [], []
+    names = sorted({str(name) for requirement in requirements[:100] if isinstance(requirement, dict)
+                    for name in list(requirement)[:30]})
+    scopes = sorted({str(scope) for requirement in requirements[:100] if isinstance(requirement, dict)
+                     for values in list(requirement.values())[:30] if isinstance(values, list)
+                     for scope in values[:100]})
+    if any(not requirement for requirement in requirements[:100] if isinstance(requirement, dict)):
+        return "Anonymous allowed", [_text(name, 100) for name in names[:30]], \
+            [_text(scope, 100) for scope in scopes[:100]]
+    return "Required", [_text(name, 100) for name in names[:30]], \
+        [_text(scope, 100) for scope in scopes[:100]]
 
 
 def _security_schemes(document: dict, version: str) -> list[dict]:
@@ -244,9 +290,24 @@ def _security_schemes(document: dict, version: str) -> list[dict]:
         for name, config in list(schemes.items())[:100]:
             if not isinstance(config, dict):
                 continue
+            flows = config.get("flows", {})
+            flow_names = list(flows)[:20] if isinstance(flows, dict) else []
+            if config.get("flow"):
+                flow_names.append(config.get("flow"))
+            scope_names = set()
+            if isinstance(flows, dict):
+                for flow in list(flows.values())[:20]:
+                    if isinstance(flow, dict) and isinstance(flow.get("scopes"), dict):
+                        scope_names.update(list(flow["scopes"])[:100])
+            scopes = config.get("scopes", {})
+            if isinstance(scopes, dict):
+                scope_names.update(list(scopes)[:100])
             result.append({"name": _text(name, 100), "type": _text(config.get("type", ""), 50),
                            "scheme": _text(config.get("scheme", ""), 50),
-                           "in": _text(config.get("in", ""), 30)})
+                           "in": _text(config.get("in", ""), 30),
+                           "bearer_format": _text(config.get("bearerFormat", ""), 50),
+                           "flows": sorted({_text(value, 50) for value in flow_names})[:20],
+                           "scopes": sorted({_text(value, 100) for value in scope_names})[:100]})
     return result
 
 
@@ -310,6 +371,68 @@ def _parameters(document: dict, path_item: dict, operation: dict, version: str) 
     return params, fields
 
 
+def _request_content_types(document: dict, operation: dict, version: str) -> list[str]:
+    if version == "Swagger 2.0":
+        consumes = operation.get("consumes", document.get("consumes", []))
+        return sorted({_text(value, 100) for value in consumes[:30]}) if isinstance(consumes, list) else []
+    request_body = _resolve(document, operation.get("requestBody", {}))
+    content = request_body.get("content", {}) if isinstance(request_body, dict) else {}
+    if not isinstance(content, dict):
+        return []
+    return sorted({_text(value, 100) for value in list(content)[:30]})
+
+
+def _response_contract(document: dict, operation: dict, version: str) -> tuple[list[str], list[dict], list[dict]]:
+    responses = operation.get("responses", {})
+    if not isinstance(responses, dict):
+        return [], [], []
+    response_codes = sorted({_text(code, 30) for code in list(responses)[:100]})
+    response_fields = []
+    response_types = []
+    for code, raw_response in list(responses.items())[:50]:
+        response = _resolve(document, raw_response)
+        if not isinstance(response, dict):
+            continue
+        if version == "Swagger 2.0":
+            schema = _resolve(document, response.get("schema", {}))
+            if isinstance(schema, dict):
+                produces = operation.get("produces", document.get("produces", []))
+                media_types = produces[:10] if isinstance(produces, list) else [""]
+                for media_type in media_types or [""]:
+                    response_types.append({"code": _text(code, 30),
+                                           "media_type": _text(media_type, 100),
+                                           "type": _schema_type(document, schema)})
+                for field in _schema_fields(document, schema):
+                    response_fields.append({"code": _text(code, 30), **field})
+                    if len(response_fields) >= MAX_SCHEMA_FIELDS:
+                        break
+        else:
+            content = response.get("content", {})
+            if not isinstance(content, dict):
+                continue
+            for media_type, media in list(content.items())[:10]:
+                if not isinstance(media, dict):
+                    continue
+                schema = _resolve(document, media.get("schema", {}))
+                response_types.append({"code": _text(code, 30),
+                                       "media_type": _text(media_type, 100),
+                                       "type": _schema_type(document, schema)})
+                for field in _schema_fields(document, schema):
+                    response_fields.append({"code": _text(code, 30), **field})
+                    if len(response_fields) >= MAX_SCHEMA_FIELDS:
+                        break
+                if len(response_fields) >= MAX_SCHEMA_FIELDS:
+                    break
+        if len(response_fields) >= MAX_SCHEMA_FIELDS:
+            break
+    distinct_fields = {}
+    for field in response_fields:
+        distinct_fields[(field.get("code", ""), field.get("name", "").casefold())] = field
+    distinct_types = {(item["code"], item["media_type"]): item for item in response_types}
+    return response_codes, list(distinct_fields.values())[:MAX_SCHEMA_FIELDS], \
+        list(distinct_types.values())[:MAX_SCHEMA_FIELDS]
+
+
 def _review_flags(method: str, auth: str, params: list[dict], fields: list[dict]) -> list[str]:
     flags = []
     if auth == "Not declared":
@@ -348,7 +471,7 @@ def parse_spec(content: bytes, filename: str) -> dict:
     servers = _servers(document, version)
     schemes = _security_schemes(document, version)
     operations = []
-    truncated = False
+    truncated = len(paths) > MAX_OPERATIONS
     for raw_path, raw_item in list(paths.items())[:MAX_OPERATIONS]:
         if len(operations) >= MAX_OPERATIONS:
             truncated = True
@@ -368,11 +491,13 @@ def parse_spec(content: bytes, filename: str) -> dict:
                 continue
             operation_servers = _servers({"servers": operation.get("servers", [])}, "OpenAPI 3.x") \
                 if version != "Swagger 2.0" and operation.get("servers") else path_servers
-            auth, auth_schemes = _security(document, operation)
+            auth, auth_schemes, auth_scopes = _security(document, operation)
             params, fields = _parameters(document, path_item, operation, version)
             flags = _review_flags(method, auth, params, fields)
             tags = operation.get("tags", [])
             responses = operation.get("responses", {})
+            response_codes, response_fields, response_types = _response_contract(
+                document, operation, version)
             operations.append({
                 "method": method.upper(),
                 "path": path,
@@ -381,9 +506,16 @@ def parse_spec(content: bytes, filename: str) -> dict:
                 "tags": [_text(tag, 80) for tag in tags[:20]] if isinstance(tags, list) else [],
                 "auth": auth,
                 "auth_schemes": auth_schemes,
+                "auth_scopes": auth_scopes,
                 "parameters": params,
                 "request_fields": fields,
+                "request_content_types": _request_content_types(document, operation, version),
                 "response_count": len(responses) if isinstance(responses, dict) else 0,
+                "response_codes": response_codes,
+                "response_fields": response_fields,
+                "response_types": response_types,
+                "schema_refs_incomplete": _has_external_refs(
+                    document, {"path_item": path_item, "operation": operation}),
                 "servers": operation_servers,
                 "scope_status": "Unreviewed",
                 "zap_alert_matches": 0,
@@ -399,12 +531,15 @@ def parse_spec(content: bytes, filename: str) -> dict:
     return {
         "format": version,
         "source_format": source_format,
+        "inventory_version": INVENTORY_VERSION,
         "title": title or "API contract",
         "version": _text(info.get("version", ""), 100),
         "servers": servers,
         "security_schemes": schemes,
         "operations": operations,
         "external_references_not_fetched": True,
+        "schema_refs_incomplete": any(
+            operation.get("schema_refs_incomplete") for operation in operations),
         "truncated": truncated,
         "sha256": hashlib.sha256(content).hexdigest(),
     }

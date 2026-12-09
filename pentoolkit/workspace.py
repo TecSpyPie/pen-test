@@ -20,10 +20,12 @@ from urllib.parse import urlsplit, urlunsplit
 
 from .report import Finding, Report
 from .prioritize import prioritize
-from . import api_contract
+from . import api_contract, api_diff
 
 
 _MAX_IMPORT_BYTES = 25 * 1024 * 1024
+_MAX_PROJECT_API_OPERATIONS = 10_000
+_MAX_PROJECT_API_DIFFS = 20
 _PROJECT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I)
 _URL_RE = re.compile(r"\bhttps?://[^\s\"'<>]+", re.I)
@@ -218,7 +220,8 @@ def _normalize_project(project: dict) -> dict:
     project.setdefault("findings", [])
     project.setdefault("imports", [])
     project.setdefault("api_specs", [])
-    for key in ("assets", "findings", "imports", "api_specs"):
+    project.setdefault("api_diffs", [])
+    for key in ("assets", "findings", "imports", "api_specs", "api_diffs"):
         if not isinstance(project[key], list):
             raise ValueError(f"Project field {key} is not a list.")
     project["name"] = _redact_label(project["name"])
@@ -242,6 +245,7 @@ def create_project(name: str, target: str) -> dict:
         "findings": [],
         "imports": [],
         "api_specs": [],
+        "api_diffs": [],
     }
     return save_project(project)
 
@@ -745,6 +749,13 @@ def import_api_spec(project_id: str, file_path: str | Path) -> tuple[dict, dict]
     spec["id"] = spec_id
     existing_index = next((index for index, item in enumerate(project["api_specs"])
                            if item.get("sha256") == spec["sha256"]), None)
+    saved_operation_count = sum(
+        len(item.get("operations", [])) for index, item in enumerate(project["api_specs"])
+        if index != existing_index)
+    if saved_operation_count + len(reviewed_operations) > _MAX_PROJECT_API_OPERATIONS:
+        raise ValueError(
+            f"A project can hold at most {_MAX_PROJECT_API_OPERATIONS:,} API operations. "
+            "Create another project to keep a larger contract inventory.")
     if existing_index is None:
         if len(project["api_specs"]) >= 50:
             raise ValueError("A project can hold at most 50 API contract imports.")
@@ -778,6 +789,38 @@ def import_api_spec(project_id: str, file_path: str | Path) -> tuple[dict, dict]
     return project, {**entry, "specs_added": specs_added, "operations_added": operation_count,
                      "operations_excluded": out_of_scope_operations,
                      "uncertain_operations": uncertain_operations}
+
+
+def compare_api_specs(project_id: str, baseline_id: str, current_id: str) -> tuple[dict, dict]:
+    """Compare two saved contract revisions and retain only their sanitized diff."""
+    project = load_project(project_id)
+    specs = {str(item.get("id", "")): item for item in project["api_specs"]}
+    baseline = specs.get(baseline_id)
+    current = specs.get(current_id)
+    if not baseline or not current:
+        raise ValueError("Choose two API contracts saved in this project.")
+    if baseline_id == current_id or baseline.get("sha256") == current.get("sha256"):
+        raise ValueError("Choose two different API contract revisions to compare.")
+
+    result = api_diff.compare_specs(baseline, current)
+    diff_id = hashlib.sha256(
+        f"{baseline.get('sha256', '')}:{current.get('sha256', '')}".encode("utf-8")
+    ).hexdigest()[:16]
+    comparison = {
+        "id": diff_id,
+        "created_at": _now(),
+        **result,
+    }
+    existing_index = next((index for index, item in enumerate(project["api_diffs"])
+                           if item.get("id") == diff_id), None)
+    if existing_index is None:
+        project["api_diffs"].append(comparison)
+    else:
+        project["api_diffs"][existing_index] = comparison
+    project["api_diffs"] = sorted(project["api_diffs"],
+                                  key=lambda item: item.get("created_at", ""))[-_MAX_PROJECT_API_DIFFS:]
+    save_project(project)
+    return project, comparison
 
 
 def add_assessment(project_id: str, assessment: dict) -> tuple[dict, dict]:
@@ -878,6 +921,13 @@ def render_project_html(project: dict) -> str:
                       for p in operation.get("parameters", [])]
             params.extend(f"{p.get('name', '')} (body)"
                           for p in operation.get("request_fields", []))
+            response_details = [f"{code} response" for code in operation.get("response_codes", [])]
+            response_details.extend(
+                f"{item.get('code', '?')} {item.get('media_type') or 'schema'}: {item.get('type') or '?'}"
+                for item in operation.get("response_types", []))
+            response_details.extend(
+                f"{field.get('code', '?')}:{field.get('name', '')} (response)"
+                for field in operation.get("response_fields", []))
             flags = "<br>".join(e(str(flag)) for flag in operation.get("review_flags", [])) or "-"
             operation_rows.append(
                 "<tr><td>" + e(str(operation.get("method", ""))) + "</td><td>"
@@ -885,14 +935,19 @@ def render_project_html(project: dict) -> str:
                 + e(str(operation.get("auth", ""))) + "</td><td>"
                 + e(str(operation.get("scope_status", ""))) + "</td><td>"
                 + e(", ".join(params) or "-") + "</td><td>"
+                + e(", ".join(response_details) or "-") + "</td><td>"
                 + e(str(operation.get("zap_comparison", ""))) + "</td><td>"
                 + flags + "</td></tr>"
             )
-        schemes = ", ".join(f"{item.get('name', '')} ({item.get('type', '')})"
-                             for item in spec.get("security_schemes", [])) or "None declared"
+        schemes = ", ".join(
+            f"{item.get('name', '')} ({item.get('type', '')}"
+            + (f"; {item.get('scheme')}" if item.get("scheme") else "")
+            + (f"; flows: {', '.join(item.get('flows', []))}" if item.get("flows") else "")
+            + (f"; scopes: {', '.join(item.get('scopes', []))}" if item.get("scopes") else "")
+            + ")" for item in spec.get("security_schemes", [])) or "None declared"
         warnings = []
-        if spec.get("external_references_not_fetched"):
-            warnings.append("External $ref files were not fetched.")
+        if spec.get("schema_refs_incomplete"):
+            warnings.append("External or unusually large schema references were not fully inspected.")
         if spec.get("truncated"):
             warnings.append("Operation inventory was capped at 5,000 entries.")
         warnings.append("ZAP comparison uses alert-bearing paths only; no match does not mean untested.")
@@ -903,12 +958,58 @@ def render_project_html(project: dict) -> str:
                 f"security schemes: {schemes}") + "</p><p class='meta'>"
             + e(" ".join(warnings)) + "</p><table><tr><th>Method</th><th>Route</th>"
             "<th>Authentication</th><th>Scope</th><th>Parameters / body fields</th>"
-            "<th>ZAP route comparison</th><th>Manual review cues</th></tr>"
-            + ("".join(operation_rows) or "<tr><td colspan='7'>No operations retained within this project's scope.</td></tr>")
+            "<th>Response codes / fields</th><th>ZAP route comparison</th>"
+            "<th>Manual review cues</th></tr>"
+            + ("".join(operation_rows) or "<tr><td colspan='8'>No operations retained within this project's scope.</td></tr>")
             + "</table>"
         )
     api_html = ("<h3>API contracts</h3>" + "".join(api_sections)
                 if api_sections else "<h3>API contracts</h3><p>No API contracts imported.</p>")
+    diff_sections = []
+    all_diffs = project.get("api_diffs", [])
+    for comparison in all_diffs[-5:]:
+        baseline = comparison.get("baseline", {})
+        current = comparison.get("current", {})
+        summary = comparison.get("summary", {})
+        changes = comparison.get("changes", [])
+        rows = [
+            "<tr><td>" + e(str(change.get("category", ""))) + "</td><td>"
+            + e(str(change.get("route", ""))) + "</td><td>"
+            + e(str(change.get("summary", ""))) + "</td><td>"
+            + e(str(change.get("before", ""))) + "</td><td>"
+            + e(str(change.get("after", ""))) + "</td></tr>"
+            for change in changes
+        ]
+        details_warning = "The change list was capped at 5,000 entries." if comparison.get("truncated") else ""
+        if comparison.get("scope_limited"):
+            details_warning += " One-sided routes are scope review cues because a snapshot omitted routes."
+        if baseline.get("schema_refs_incomplete") or current.get("schema_refs_incomplete"):
+            details_warning += " External or unusually large schema references were not fully inspected."
+        if not comparison.get("detailed_inventory_available", True):
+            details_warning += " Older imports lack some schema and authorization-scope details; reimport both files."
+        diff_sections.append(
+            "<h4>" + e(str(baseline.get("title", "Baseline"))) + " → "
+            + e(str(current.get("title", "Current"))) + "</h4><p>"
+            + e(f"{baseline.get('version') or '?'} → {current.get('version') or '?'} · "
+                f"{summary.get('change_count', 0)} changes · "
+                f"{summary.get('security_reviews', 0)} security reviews · "
+                f"{summary.get('potentially_breaking', 0)} potentially breaking · "
+                f"{summary.get('scope_reviews', 0)} scope reviews · "
+                f"{summary.get('schema_reviews', 0)} schema reviews")
+            + "</p><p class='meta'>" + e(str(details_warning) or
+                "Static comparison of documented contracts; runtime behavior was not checked.")
+            + "</p><table><tr><th>Category</th><th>Route</th><th>Change</th>"
+            "<th>Baseline</th><th>Current</th></tr>"
+            + ("".join(rows) or "<tr><td colspan='5'>No documented changes found.</td></tr>")
+            + "</table>"
+        )
+    if diff_sections:
+        diff_html = ("<h3>API contract comparisons</h3>"
+                     + (f"<p>Showing the five most recent of {len(all_diffs)} saved comparisons.</p>"
+                        if len(all_diffs) > 5 else "")
+                     + "".join(diff_sections))
+    else:
+        diff_html = "<h3>API contract comparisons</h3><p>No saved comparisons.</p>"
     appendix = (
         "<h2>Project inventory: " + e(str(project.get("name", ""))) + "</h2>"
         "<p>Imported records are local to this project. Raw response evidence was not retained.</p>"
@@ -918,6 +1019,6 @@ def render_project_html(project: dict) -> str:
         + "</table><h3>Project activity</h3><table><tr><th>Format</th><th>File or target</th>"
         "<th>Imported</th><th>Records added</th><th>Duplicates</th><th>Out of scope</th><th>Summary</th></tr>"
         + ("".join(import_rows) or "<tr><td colspan='7'>No project activity.</td></tr>")
-        + "</table>" + api_html
+        + "</table>" + api_html + diff_html
     )
     return base.replace("</body></html>", appendix + "</body></html>")

@@ -47,6 +47,18 @@ vulnerabilities, and a missing alert-path match is not proof a route was unteste
 External `$ref` documents are never fetched. YAML support is bundled in the
 Windows desktop app; source users can install it with `python -m pip install PyYAML`.
 
+Import two revisions of a contract, then choose **Compare API specs…**. The API
+Diffs tab records added/removed routes, authentication and scheme changes, server
+scope changes, request parameters/media types, request and response fields/types,
+and response codes. It highlights new unauthenticated write routes, sensitive
+field additions, weakened declared auth, and potentially breaking contract edits.
+Comparisons are saved locally and included in the combined HTML report. If a
+snapshot excluded off-scope routes or hit an inventory cap, one-sided routes are
+labelled **Scope review** rather than definite additions/removals. External schema
+references are not fetched; incomplete schemas receive a separate review cue.
+Older saved API imports predate some response and OAuth-scope details; reimport
+both source files in the current app for a complete comparison.
+
 Global options: `--rate <sec>` (min delay between requests, default 0.5),
 `--timeout <sec>`, `--insecure` (skip TLS verification for hosts with broken chains).
 

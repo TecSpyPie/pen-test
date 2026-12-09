@@ -387,6 +387,9 @@ class PentoolkitApp:
         self.project_api_button = self._button(actions, "Import API spec…",
                                                lambda: self._choose_project_import("api"))
         self.project_api_button.pack(side="left", padx=(8, 0))
+        self.project_compare_api_button = self._button(
+            actions, "Compare API specs…", self._compare_api_specs_dialog)
+        self.project_compare_api_button.pack(side="left", padx=(8, 0))
         self.project_add_assessment_button = self._button(
             actions, "Save latest assessment", self._add_latest_assessment)
         self.project_add_assessment_button.pack(side="left", padx=(8, 0))
@@ -428,10 +431,13 @@ class PentoolkitApp:
         findings_tab = tk.Frame(self.project_tabs, bg=PALETTE["card"])
         imports_tab = tk.Frame(self.project_tabs, bg=PALETTE["card"])
         api_tab = tk.Frame(self.project_tabs, bg=PALETTE["card"])
+        api_diffs_tab = tk.Frame(self.project_tabs, bg=PALETTE["card"])
+        self.project_api_diffs_tab = api_diffs_tab
         self.project_tabs.add(assets_tab, text="Assets")
         self.project_tabs.add(findings_tab, text="Findings")
         self.project_tabs.add(imports_tab, text="Imports")
         self.project_tabs.add(api_tab, text="API Contracts")
+        self.project_tabs.add(api_diffs_tab, text="API Diffs")
 
         self.project_assets_tree = ttk.Treeview(
             assets_tab, columns=("hostnames", "state", "ports"), show="tree headings", height=12)
@@ -501,6 +507,46 @@ class PentoolkitApp:
         self.project_api_details.pack(side="left", fill="both", expand=True)
         api_details_scroll.pack(side="right", fill="y")
         self.project_api_operations = {}
+
+        tk.Label(api_diffs_tab,
+                 text="Compare saved contract revisions · static and offline · no target requests",
+                 bg=PALETTE["card"], fg=PALETTE["muted"], anchor="w",
+                 font=("Segoe UI", 9)).pack(fill="x", padx=10, pady=(9, 4))
+        diff_table = tk.Frame(api_diffs_tab, bg=PALETTE["card"])
+        diff_table.pack(fill="both", expand=True, padx=8)
+        self.project_api_diffs_tree = ttk.Treeview(
+            diff_table, columns=("date", "baseline", "current", "changes", "reviews", "breaking"),
+            show="headings", height=8)
+        for column, title, width in (("date", "COMPARED", 125), ("baseline", "BASELINE", 150),
+                                     ("current", "CURRENT", 150), ("changes", "CHANGES", 75),
+                                     ("reviews", "SECURITY / SCOPE / SCHEMA", 170),
+                                     ("breaking", "POTENTIALLY BREAKING", 155)):
+            self.project_api_diffs_tree.heading(column, text=title)
+            self.project_api_diffs_tree.column(column, width=width, anchor="w",
+                                               stretch=column in {"baseline", "current"})
+        diff_scroll = ttk.Scrollbar(diff_table, orient="vertical",
+                                    command=self.project_api_diffs_tree.yview)
+        self.project_api_diffs_tree.configure(yscrollcommand=diff_scroll.set)
+        self.project_api_diffs_tree.pack(side="left", fill="both", expand=True)
+        diff_scroll.pack(side="right", fill="y")
+        diff_xscroll = ttk.Scrollbar(api_diffs_tab, orient="horizontal",
+                                     command=self.project_api_diffs_tree.xview)
+        self.project_api_diffs_tree.configure(xscrollcommand=diff_xscroll.set)
+        diff_xscroll.pack(fill="x", padx=8)
+        self.project_api_diffs_tree.tag_configure("review", foreground=PALETTE["amber"])
+        self.project_api_diffs_tree.bind("<<TreeviewSelect>>", self._project_api_diff_selected)
+        diff_details_frame = tk.Frame(api_diffs_tab, bg=PALETTE["card"])
+        diff_details_frame.pack(fill="both", expand=True, padx=8, pady=(6, 9))
+        self.project_api_diff_details = tk.Text(
+            diff_details_frame, height=8, wrap="word", relief="flat", bd=0,
+            bg=PALETTE["card2"], fg=PALETTE["text"], insertbackground=PALETTE["text"],
+            font=("Segoe UI", 9), padx=10, pady=8, state="disabled")
+        diff_details_scroll = ttk.Scrollbar(diff_details_frame, orient="vertical",
+                                            command=self.project_api_diff_details.yview)
+        self.project_api_diff_details.configure(yscrollcommand=diff_details_scroll.set)
+        self.project_api_diff_details.pack(side="left", fill="both", expand=True)
+        diff_details_scroll.pack(side="right", fill="y")
+        self.project_api_diff_records = {}
         self._refresh_project_list(self.current_project_id)
 
     def _refresh_project_list(self, select_id: str | None = None) -> None:
@@ -543,22 +589,26 @@ class PentoolkitApp:
 
     def _render_project_details(self) -> None:
         for name in ("project_assets_tree", "project_findings_tree", "project_imports_tree",
-                     "project_api_tree"):
+                     "project_api_tree", "project_api_diffs_tree"):
             tree = getattr(self, name, None)
             if tree is not None and tree.winfo_exists():
                 for item in tree.get_children():
                     tree.delete(item)
         self.project_api_operations = {}
-        if hasattr(self, "project_api_details") and self.project_api_details.winfo_exists():
-            self.project_api_details.configure(state="normal")
-            self.project_api_details.delete("1.0", "end")
-            self.project_api_details.configure(state="disabled")
+        self.project_api_diff_records = {}
+        for name in ("project_api_details", "project_api_diff_details"):
+            widget = getattr(self, name, None)
+            if widget is not None and widget.winfo_exists():
+                widget.configure(state="normal")
+                widget.delete("1.0", "end")
+                widget.configure(state="disabled")
         project = self.current_project
         if not project:
             if hasattr(self, "project_heading_label") and self.project_heading_label.winfo_exists():
                 self.project_heading_label.configure(text="Select or create a project")
                 self.project_summary_label.configure(
                     text="Projects are local. Nmap, ZAP and API contract imports do not contact targets.")
+            self._set_project_import_busy(self.project_busy)
             return
         assets = project.get("assets", [])
         findings = project.get("findings", [])
@@ -567,10 +617,12 @@ class PentoolkitApp:
         api_spec_count = len(project.get("api_specs", []))
         api_operation_count = sum(len(spec.get("operations", []))
                                   for spec in project.get("api_specs", []))
+        api_diff_count = len(project.get("api_diffs", []))
         self.project_summary_label.configure(
             text=f"{project.get('target', '')}  ·  {len(assets)} asset(s)  ·  "
                  f"{len(findings)} finding(s)  ·  {len(imports)} import(s)  ·  "
-                 f"{api_spec_count} API spec(s) / {api_operation_count} route(s)")
+                 f"{api_spec_count} API spec(s) / {api_operation_count} route(s)  ·  "
+                 f"{api_diff_count} comparison(s)")
         for asset in assets[:2000]:
             port_labels = []
             for port in asset.get("ports", [])[:30]:
@@ -623,6 +675,27 @@ class PentoolkitApp:
         if api_total > shown:
             self.status.set(f"Showing {shown:,} of {api_total:,} API operations")
 
+        for comparison in project.get("api_diffs", []):
+            diff_id = str(comparison.get("id", ""))
+            if not diff_id:
+                continue
+            summary = comparison.get("summary", {})
+            baseline = comparison.get("baseline", {})
+            current = comparison.get("current", {})
+            self.project_api_diffs_tree.insert(
+                "", "end", iid=diff_id,
+                values=(comparison.get("created_at", "")[:16].replace("T", " "),
+                        f"{baseline.get('title', 'API')} {baseline.get('version') or ''}".strip(),
+                        f"{current.get('title', 'API')} {current.get('version') or ''}".strip(),
+                        summary.get("change_count", 0),
+                        (f"S:{summary.get('security_reviews', 0)} / "
+                         f"Sc:{summary.get('scope_reviews', 0)} / "
+                         f"Sch:{summary.get('schema_reviews', 0)}"),
+                        summary.get("potentially_breaking", 0)),
+                tags=("review",) if summary.get("security_reviews") else ())
+            self.project_api_diff_records[diff_id] = comparison
+        self._set_project_import_busy(self.project_busy)
+
     def _project_api_selected(self, _event=None) -> None:
         selection = self.project_api_tree.selection() if hasattr(self, "project_api_tree") else ()
         if not selection or not hasattr(self, "project_api_details"):
@@ -649,18 +722,145 @@ class PentoolkitApp:
         if operation.get("operation_id"):
             lines.append(f"Operation ID: {operation['operation_id']}")
         lines.extend((f"Authentication schemes: {schemes}",
+                      f"Authorization scopes: {', '.join(operation.get('auth_scopes', [])) or 'Not specified'}",
                       f"Servers: {', '.join(operation.get('servers', [])) or 'Project target (implicit)'}",
                       f"Parameters: {'; '.join(params) or 'None documented'}",
+                      f"Request content types: {', '.join(operation.get('request_content_types', [])) or 'Not specified'}",
                       f"Request fields: {'; '.join(body_fields) or 'None documented'}",
                       f"Documented responses: {operation.get('response_count', 0)}",
+                      f"Response codes: {', '.join(operation.get('response_codes', [])) or 'Not specified'}",
                       f"ZAP comparison: {operation.get('zap_comparison', 'Not compared')}",
                       "Manual review cues:"))
         lines.extend(f"• {cue}" for cue in operation.get("review_flags", []) or ["None generated"])
+        response_fields = [f"{item.get('code', '?')} {item.get('name', '')} "
+                           f"({item.get('type') or 'type unknown'}"
+                           f"{', required' if item.get('required') else ''})"
+                           for item in operation.get("response_fields", [])]
+        response_types = [
+            f"{item.get('code', '?')} {item.get('media_type') or 'schema'}: "
+            f"{item.get('type') or 'type unknown'}"
+            for item in operation.get("response_types", [])
+        ]
+        if response_types:
+            lines.append(f"Response media/schema types: {'; '.join(response_types)}")
+        if response_fields:
+            lines.append(f"Response fields: {'; '.join(response_fields)}")
+        if operation.get("schema_refs_incomplete"):
+            lines.append("Schema note: external or unusually large schema references were not fully inspected.")
         lines.append("Static contract review only. A missing ZAP path match does not establish that a route was untested.")
         self.project_api_details.configure(state="normal")
         self.project_api_details.delete("1.0", "end")
         self.project_api_details.insert("1.0", "\n".join(lines))
         self.project_api_details.configure(state="disabled")
+
+    def _project_api_diff_selected(self, _event=None) -> None:
+        selection = self.project_api_diffs_tree.selection() \
+            if hasattr(self, "project_api_diffs_tree") else ()
+        if not selection or not hasattr(self, "project_api_diff_details"):
+            return
+        comparison = self.project_api_diff_records.get(selection[0])
+        if not comparison:
+            return
+        baseline = comparison.get("baseline", {})
+        current = comparison.get("current", {})
+        summary = comparison.get("summary", {})
+        lines = [
+            f"Baseline: {baseline.get('title', 'API contract')} · "
+            f"{baseline.get('version') or '?'} · {baseline.get('file', '')}",
+            f"Current: {current.get('title', 'API contract')} · "
+            f"{current.get('version') or '?'} · {current.get('file', '')}",
+            (f"{summary.get('change_count', 0)} change(s) · "
+             f"{summary.get('routes_added', 0)} route(s) added · "
+             f"{summary.get('routes_removed', 0)} removed · "
+             f"{summary.get('security_reviews', 0)} security review cue(s) · "
+             f"{summary.get('potentially_breaking', 0)} potentially breaking · "
+             f"{summary.get('scope_reviews', 0)} scope review · "
+             f"{summary.get('schema_reviews', 0)} schema review"),
+            "Static comparison of the saved specifications. Runtime behavior was not checked.",
+        ]
+        if comparison.get("scope_limited"):
+            lines.append("A snapshot omitted out-of-scope or capped routes; one-sided routes are scope review cues.")
+        if baseline.get("schema_refs_incomplete") or current.get("schema_refs_incomplete"):
+            lines.append("External or unusually large schema references were not fully inspected.")
+        if not comparison.get("detailed_inventory_available", True):
+            lines.append("Older imports lack some schema and authorization-scope details; reimport both source files for a fuller diff.")
+        if comparison.get("truncated"):
+            lines.append("The comparison reached its 5,000-change storage cap; this result is partial.")
+        for change in comparison.get("changes", []):
+            lines.extend(("", f"[{change.get('category', 'Change')}] {change.get('route', '')}",
+                          str(change.get("summary", "")),
+                          f"Baseline: {change.get('before') or '—'}",
+                          f"Current: {change.get('after') or '—'}"))
+        self.project_api_diff_details.configure(state="normal")
+        self.project_api_diff_details.delete("1.0", "end")
+        self.project_api_diff_details.insert("1.0", "\n".join(lines))
+        self.project_api_diff_details.configure(state="disabled")
+
+    def _compare_api_specs_dialog(self) -> None:
+        project = self.current_project
+        if not self.current_project_id or not project:
+            messagebox.showinfo("Select a project", "Choose a project that contains API contracts first.")
+            return
+        specs = sorted(project.get("api_specs", []), key=lambda item: item.get("imported_at", ""))
+        if len(specs) < 2:
+            messagebox.showinfo(
+                "Two API specs needed",
+                "Import two different API contract revisions into this project, then compare them.")
+            return
+        labels = [
+            f"{item.get('title', 'API contract')} · {item.get('version') or 'unversioned'} · "
+            f"{item.get('file', 'local file')} · {item.get('imported_at', '')[:10]} · "
+            f"{item.get('id', '')[:8]}"
+            for item in specs
+        ]
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Compare API contract revisions")
+        dialog.configure(bg=PALETTE["bg"])
+        dialog.geometry("690x270")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        card = self._card(dialog)
+        card.pack(fill="both", expand=True, padx=16, pady=16)
+        self._label(card, "Compare saved API contracts", size=15, bold=True).pack(
+            anchor="w", padx=16, pady=(14, 4))
+        tk.Label(card, text="This compares imported metadata locally and sends no requests.",
+                 bg=PALETTE["card"], fg=PALETTE["muted"], font=("Segoe UI", 9)).pack(
+                     anchor="w", padx=16, pady=(0, 12))
+        baseline_var = tk.StringVar(value=labels[max(0, len(labels) - 2)])
+        current_var = tk.StringVar(value=labels[-1])
+        for label, variable in (("Baseline", baseline_var), ("Current", current_var)):
+            row = tk.Frame(card, bg=PALETTE["card"])
+            row.pack(fill="x", padx=16, pady=4)
+            self._label(row, label, color=PALETTE["muted"], width=12, anchor="w").pack(side="left")
+            combo = ttk.Combobox(row, textvariable=variable, values=labels,
+                                 state="readonly", width=68)
+            combo.pack(side="left", fill="x", expand=True)
+        buttons = tk.Frame(card, bg=PALETTE["card"])
+        buttons.pack(fill="x", padx=16, pady=(12, 14))
+
+        def compare() -> None:
+            try:
+                before = specs[labels.index(baseline_var.get())]
+                after = specs[labels.index(current_var.get())]
+                updated, result = workspace_mod.compare_api_specs(
+                    self.current_project_id, before["id"], after["id"])
+            except (OSError, ValueError, KeyError) as exc:
+                messagebox.showerror("Could not compare API specs", str(exc), parent=dialog)
+                return
+            self.current_project = updated
+            self._refresh_project_list(updated["id"])
+            self.project_tabs.select(self.project_api_diffs_tab)
+            summary = result["summary"]
+            self.status.set(
+                f"API comparison saved · {summary['change_count']} change(s), "
+                f"{summary['security_reviews']} security review cue(s), "
+                f"{summary['potentially_breaking']} potentially breaking, "
+                f"{summary['scope_reviews']} scope review")
+            dialog.destroy()
+
+        self._button(buttons, "Cancel", dialog.destroy).pack(side="right")
+        self._button(buttons, "Compare contracts", compare, primary=True).pack(
+            side="right", padx=(0, 8))
 
     def _create_project(self) -> None:
         initial_target = self.target_var.get().strip()
@@ -758,6 +958,10 @@ class PentoolkitApp:
         save_button = getattr(self, "project_add_assessment_button", None)
         if save_button is not None and save_button.winfo_exists():
             save_button.configure(state="normal" if self.last_assessment and not busy else "disabled")
+        compare_button = getattr(self, "project_compare_api_button", None)
+        if compare_button is not None and compare_button.winfo_exists():
+            spec_count = len((self.current_project or {}).get("api_specs", []))
+            compare_button.configure(state="normal" if spec_count >= 2 and not busy else "disabled")
 
     def _export_project_report(self) -> None:
         if not self.current_project:

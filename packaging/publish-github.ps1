@@ -1,10 +1,10 @@
 ﻿# Publish pentoolkit as a GitHub Release.
 # PREREQUISITE (interactive, one-time, YOU run it):  gh auth login
 #
-# Usage:  powershell -File packaging\publish-github.ps1 [-Repo TecSpyPie/pen-test] [-Tag v0.6.0]
+# Usage:  powershell -File packaging\publish-github.ps1 [-Repo TecSpyPie/pen-test] [-Tag v0.7.0]
 param(
   [string]$Repo = "TecSpyPie/pen-test",
-  [string]$Tag  = "v0.6.0",
+  [string]$Tag  = "v0.7.0",
   [switch]$Private
 )
 $ErrorActionPreference = "Stop"
@@ -83,6 +83,8 @@ $notesPath = Join-Path $env:TEMP "pentoolkit-$Tag-release-notes.md"
 Includes a per-user installer, standalone desktop app, CLI, and SHA-256 checksums. Projects save scope and imported inventories locally; Nmap XML and OWASP ZAP JSON/XML reports are parsed offline, findings are deduplicated, off-scope records are skipped, and a combined HTML report includes assets and import provenance.
 
 The Projects workspace can import OpenAPI 3.x and Swagger 2.0 contracts from JSON or YAML entirely offline. It inventories routes, auth declarations, parameters and request fields; marks manual review cues such as possible object-level authorization checks; omits known out-of-scope servers; and compares routes with imported ZAP alert paths. These cues are static triage, not confirmed vulnerabilities, and no route match is not proof of coverage.
+
+Compare two saved API contract revisions offline. The diff inventories route, authentication, server, parameter, request/response schema, response-code, and documentation changes; highlights possible authentication weakening, unauthenticated write routes, sensitive field additions, and potential compatibility breaks. Scope-filtered routes and unresolved external schemas are explicitly marked for review. Older saved imports receive a format warning; reimport both source files for response/schema details. Comparisons are saved locally and included in project HTML exports.
 
 The desktop app also provides authorized assessment tools, offline CSV indicators for possible beaconing/DNS anomalies, filterable Windows Firewall and web-log alerts, a 30-minute drop activity chart, correlated burst summaries, and optional rate-limited taskbar notifications.
 

@@ -4,7 +4,7 @@
 
 #define MyAppName "pentoolkit"
 #define MyAppDisplayName "PenTestToolkit by Tecspypie"
-#define MyAppVersion "0.6.0"
+#define MyAppVersion "0.7.0"
 #define MyAppPublisher "Tecspypie"
 #define MyAppExeName "pentoolkit.exe"
 
