@@ -1,0 +1,52 @@
+﻿; Inno Setup script for pentoolkit  -  builds a per-user setup.exe that
+; installs pentoolkit.exe and adds it to the user PATH.
+; Compile with:  iscc packaging\pentoolkit.iss   (produces dist\pentoolkit-setup.exe)
+
+#define MyAppName "pentoolkit"
+#define MyAppVersion "0.1.0"
+#define MyAppPublisher "pentoolkit"
+#define MyAppExeName "pentoolkit.exe"
+
+[Setup]
+AppId={{B3A8B0B2-9C4E-4E2A-9E1A-7C6F2F0A1D01}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+DefaultDirName={localappdata}\Programs\{#MyAppName}
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+OutputDir=..\dist
+OutputBaseFilename=pentoolkit-setup
+Compression=lzma2
+SolidCompression=yes
+ChangesEnvironment=yes
+WizardStyle=modern
+SetupIconFile=pentoolkit.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+
+[Files]
+Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\pentoolkit\README.md"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\{#MyAppName} (help)"; Filename: "{cmd}"; Parameters: "/k ""{app}\{#MyAppExeName}"" -h"
+
+[Registry]
+Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; \
+  ValueData: "{olddata};{app}"; Check: NeedsAddPath(ExpandConstant('{app}'))
+
+[Code]
+function NeedsAddPath(Param: string): boolean;
+var
+  OrigPath: string;
+begin
+  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', OrigPath) then
+  begin
+    Result := True;
+    exit;
+  end;
+  Result := Pos(';' + Lowercase(Param) + ';', ';' + Lowercase(OrigPath) + ';') = 0;
+end;

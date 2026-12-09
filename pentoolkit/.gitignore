@@ -1,0 +1,14 @@
+﻿# build / packaging artifacts
+dist/
+build/
+packaging/pyi/build/
+*.spec
+
+# signing material - NEVER commit private keys
+*.pfx
+*.p12
+packaging/dev-codesign.pfx
+
+# python
+__pycache__/
+*.pyc

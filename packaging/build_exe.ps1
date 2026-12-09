@@ -1,0 +1,21 @@
+﻿# Build pentoolkit.exe with PyInstaller (run from the repo root).
+# Produces dist\pentoolkit.exe (single-file, no Python needed on target).
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+
+python -m PyInstaller `
+  --onefile `
+  --console `
+  --name pentoolkit `
+  --icon "$root\packaging\pentoolkit.ico" `
+  --paths $root `
+  --exclude-module zimzilla `
+  --exclude-module textual `
+  --exclude-module litellm `
+  --distpath "$root\dist" `
+  --workpath "$root\packaging\pyi\build" `
+  --specpath "$root\packaging\pyi" `
+  "$root\packaging\pentoolkit_entry.py"
+
+Write-Host "`nBuilt: $root\dist\pentoolkit.exe"
