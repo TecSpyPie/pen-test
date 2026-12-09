@@ -39,8 +39,14 @@ foreach ($f in $assets) {
 }
 
 # create the repository only if needed, otherwise push the existing checkout
+# PowerShell 5 treats native stderr as an error record even when it is redirected;
+# temporarily use Continue so an expected "not found" probe reaches its exit check.
+$savedErrorActionPreference = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 $repoName = & $gh repo view $Repo --json name --jq .name 2>$null
-if ($LASTEXITCODE -ne 0) {
+$repoViewExitCode = $LASTEXITCODE
+$ErrorActionPreference = $savedErrorActionPreference
+if ($repoViewExitCode -ne 0) {
   $origin = & "$env:ProgramFiles\Git\cmd\git.exe" remote get-url origin 2>$null
   if ($LASTEXITCODE -eq 0) { throw "GitHub repo $Repo was not found, but origin already points to $origin" }
   $visibility = if ($Private) { "--private" } else { "--public" }
@@ -80,8 +86,12 @@ Nmap host discovery and TCP checks are bounded and require explicit authorizatio
 
 These downloads are not signed by a trusted Authenticode publisher; Windows may show a SmartScreen or publisher warning.
 "@ | Set-Content -LiteralPath $notesPath -Encoding utf8
+$savedErrorActionPreference = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 $releaseUrl = & $gh release view $Tag --json url --jq .url 2>$null
-if ($LASTEXITCODE -eq 0) {
+$releaseViewExitCode = $LASTEXITCODE
+$ErrorActionPreference = $savedErrorActionPreference
+if ($releaseViewExitCode -eq 0) {
   & $gh release upload $Tag $assets --clobber
 } else {
   & $gh release create $Tag $assets --title "pentoolkit $Tag for Windows" --notes-file $notesPath --latest
