@@ -8,6 +8,11 @@ param(
   [switch]$Private
 )
 $ErrorActionPreference = "Stop"
+# PowerShell 7 can turn a nonzero native exit code into a terminating error,
+# which is expected while probing for an optional repository/release.
+if ($PSVersionTable.PSVersion.Major -ge 7) {
+  $PSNativeCommandUseErrorActionPreference = $false
+}
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
@@ -34,7 +39,7 @@ foreach ($f in $assets) {
 }
 
 # create the repository only if needed, otherwise push the existing checkout
-& $gh repo view $Repo 2>$null
+$repoName = & $gh repo view $Repo --json name --jq .name 2>$null
 if ($LASTEXITCODE -ne 0) {
   $origin = & "$env:ProgramFiles\Git\cmd\git.exe" remote get-url origin 2>$null
   if ($LASTEXITCODE -eq 0) { throw "GitHub repo $Repo was not found, but origin already points to $origin" }
@@ -75,7 +80,7 @@ Nmap host discovery and TCP checks are bounded and require explicit authorizatio
 
 These downloads are not signed by a trusted Authenticode publisher; Windows may show a SmartScreen or publisher warning.
 "@ | Set-Content -LiteralPath $notesPath -Encoding utf8
-& $gh release view $Tag 2>$null
+$releaseUrl = & $gh release view $Tag --json url --jq .url 2>$null
 if ($LASTEXITCODE -eq 0) {
   & $gh release upload $Tag $assets --clobber
 } else {
