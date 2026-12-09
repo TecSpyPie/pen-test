@@ -29,10 +29,12 @@ ArchitecturesInstallIn64BitMode=x64compatible
 
 [Files]
 Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\pentoolkit-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\pentoolkit\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#MyAppName} (help)"; Filename: "{cmd}"; Parameters: "/k ""{app}\{#MyAppExeName}"" -h"
+Name: "{group}\pentoolkit Desktop"; Filename: "{app}\pentoolkit-desktop.exe"
+Name: "{group}\Command-line help"; Filename: "{cmd}"; Parameters: "/k ""{app}\{#MyAppExeName}"" -h"
 
 [Registry]
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; \

@@ -1,6 +1,6 @@
 ﻿"""pentoolkit command-line interface.
 
-Subcommands: recon, crawl, scan, report, ctf.
+Subcommands: start, assess, recon, crawl, scan, report, params, js, discover, ctf.
 Run `pentoolkit <cmd> -h` for details.
 """
 from __future__ import annotations
@@ -12,6 +12,7 @@ import argparse
 from . import __version__
 from .http import HttpClient
 from . import recon as recon_mod
+from . import discovery as discovery_mod
 from . import scanner as scanner_mod
 from . import ctf as ctf_mod
 from .crawler import Crawler
@@ -145,6 +146,48 @@ def cmd_assess(args) -> int:
     return 0
 
 
+def cmd_start(args) -> int:
+    """Guide a first-time user through a safe, read-only assessment."""
+    if not sys.stdin.isatty():
+        print("The guided setup needs an interactive terminal. Try: "
+              "pentoolkit assess https://your-authorized-site.example "
+              "--out assessment.html", file=sys.stderr)
+        return 2
+
+    print("\nPentoolkit guided assessment")
+    print("This uses low-impact checks and does not log in or submit forms.")
+    target = input("\nTarget URL or domain you own or are authorized to assess: ").strip()
+    if not target:
+        print("No target entered; nothing was run.", file=sys.stderr)
+        return 2
+    if not target.lower().startswith(("http://", "https://")):
+        target = "https://" + target
+
+    pages_text = input("Maximum pages to crawl [30]: ").strip()
+    try:
+        pages = int(pages_text) if pages_text else 30
+    except ValueError:
+        print("Enter a whole number for the page limit.", file=sys.stderr)
+        return 2
+    if not 1 <= pages <= 500:
+        print("Page limit must be between 1 and 500.", file=sys.stderr)
+        return 2
+
+    out = input("HTML report path [assessment.html]: ").strip() or "assessment.html"
+    confirmation = input("Confirm you have permission to assess this target [y/N]: ")
+    if confirmation.strip().lower() not in {"y", "yes"}:
+        print("Cancelled; no requests were made.")
+        return 0
+
+    args.target = target
+    args.crawl_pages = pages
+    args.no_js = False
+    args.format = "text"
+    args.out = out
+    args.zimzilla = False
+    return cmd_assess(args)
+
+
 def cmd_params(args) -> int:
     client = _client(args)
     crawler = Crawler(client=client, max_pages=args.max_pages, max_depth=args.max_depth)
@@ -168,6 +211,27 @@ def cmd_js(args) -> int:
     return 0
 
 
+def cmd_discover(args) -> int:
+    try:
+        result = discovery_mod.discover_hosts(args.subnet, nmap_path=args.nmap)
+    except (FileNotFoundError, RuntimeError, TimeoutError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def cmd_ports(args) -> int:
+    try:
+        result = discovery_mod.scan_tcp_ports(args.host, args.ports, nmap_path=args.nmap,
+                                               timeout=args.nmap_timeout)
+    except (FileNotFoundError, RuntimeError, TimeoutError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
 def _write_report(report: Report, path: str) -> None:
     if path.endswith(".html"):
         content = report.to_html()
@@ -180,13 +244,31 @@ def _write_report(report: Report, path: str) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="pentoolkit",
-                                description="Modular toolkit for authorized penetration testing.")
+    examples = """Quick start:
+  pentoolkit start
+  pentoolkit assess https://your-authorized-site.example --out assessment.html
+  pentoolkit scan https://your-authorized-site.example
+  pentoolkit discover 192.168.1.0/24 --confirm-authorized
+  pentoolkit ports 192.168.1.10 --ports 22,80,443 --confirm-authorized
+  pentoolkit ctf encode base64 "hello"  (offline)
+
+Use only on systems you own or have permission to assess. `start` guides you
+through the recommended low-impact assessment and saves an HTML report."""
+    p = argparse.ArgumentParser(
+        prog="pentoolkit",
+        description="Modular toolkit for authorized penetration testing.",
+        epilog=examples,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     p.add_argument("--version", action="version", version=f"pentoolkit {__version__}")
     p.add_argument("--rate", type=float, default=0.5, help="min seconds between HTTP requests")
     p.add_argument("--timeout", type=float, default=15.0, help="HTTP timeout (s)")
     p.add_argument("--insecure", action="store_true", help="do not verify TLS certificates")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    sub = p.add_subparsers(dest="cmd")
+
+    start = sub.add_parser("start", aliases=["wizard"],
+                           help="guided first assessment (recommended)")
+    start.set_defaults(func=cmd_start)
 
     r = sub.add_parser("recon", help="passive/low-impact reconnaissance")
     r.add_argument("target")
@@ -242,6 +324,23 @@ def build_parser() -> argparse.ArgumentParser:
     js.add_argument("--max-depth", type=int, default=2)
     js.set_defaults(func=cmd_js)
 
+    net = sub.add_parser("discover", help="Nmap host discovery on one small authorized subnet")
+    net.add_argument("subnet", help="explicit IPv4/IPv6 CIDR, maximum 256 addresses")
+    net.add_argument("--nmap", help="path to a separately installed nmap executable")
+    net.add_argument("--confirm-authorized", action="store_true", required=True,
+                     help="confirm you own or are authorized to probe this subnet")
+    net.set_defaults(func=cmd_discover)
+
+    ports = sub.add_parser("ports", help="limited TCP port scan on one authorized host")
+    ports.add_argument("host", help="one hostname or IP address; CIDR ranges are rejected")
+    ports.add_argument("--ports", required=True,
+                       help="1-100 explicit TCP port numbers, e.g. 22,80,443 (no ranges)")
+    ports.add_argument("--nmap", help="path to a separately installed nmap executable")
+    ports.add_argument("--nmap-timeout", type=float, default=180.0)
+    ports.add_argument("--confirm-authorized", action="store_true", required=True,
+                       help="confirm you own or are authorized to scan this host")
+    ports.set_defaults(func=cmd_ports)
+
     c = sub.add_parser("ctf", help="encoders, hashing, hash identification")
     c.add_argument("action", choices=["encode", "decode", "hash", "identify"])
     c.add_argument("scheme", nargs="?", default="",
@@ -252,7 +351,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.cmd is None:
+        print("Welcome to pentoolkit. Start with the guided assessment:\n")
+        parser.print_help()
+        return 0
     if args.cmd == "recon" and not any([args.all, args.dns, args.subdomains,
                                          args.http, args.tls]):
         args.all = True

@@ -13,10 +13,28 @@ checks, prioritized reporting, and offline CTF helpers.
 python -m pentoolkit <command> [options]
 ```
 
+On Windows, after installing the setup exe, open a new PowerShell window and run
+`pentoolkit start` for a guided first assessment. Running `pentoolkit` with no
+arguments shows the quick-start commands and help.
+
+The installer also adds a desktop app with a dashboard, target-type and request
+options, buttons for each toolkit command, a local log alert monitor, and an
+offline CTF lab. Launch **pentoolkit Desktop** from the Start Menu.
+The target selector supports domains, IPv4, and IPv6; choose HTTP or HTTPS,
+page cap, request delay, and timeout before running a tool.
+
 Global options: `--rate <sec>` (min delay between requests, default 0.5),
 `--timeout <sec>`, `--insecure` (skip TLS verification for hosts with broken chains).
 
 ## Commands
+
+### start - guided first assessment (recommended for new users)
+```
+pentoolkit start
+```
+Prompts for an authorized target, a page limit, and an HTML report path. It then
+runs the same low-impact workflow as `assess`. It does not log in or submit forms.
+`pentoolkit wizard` is an alias.
 
 ### assess - everything, into one report (recommended)
 ```
@@ -78,6 +96,33 @@ Records URL / SHA-256 / size, extracts endpoint-looking strings, and flags
 secret *indicators* (AWS/Google/Slack/GitHub tokens, JWTs, private-key blocks,
 generic `key=...` assignments). Secret values are reported only as
 `[REDACTED_SECRET]` - never echoed.
+### Desktop incoming attack alerts
+
+The Windows desktop app can watch a selected local IIS, Apache, or Nginx access
+log, or connect over OpenSSH to read new lines from an authorized server log.
+Remote mode uses key/agent authentication, strict known-host checking, and a
+read-only `tail -F`; it does not open a shell or save credentials. The monitor
+flags common probe and injection patterns and keeps a bounded in-memory alert
+list. Alerts are heuristic indicators for review, not confirmation of a
+compromise. Raw log lines and source IPs are not retained.
+
+### discover - Nmap live-host discovery
+
+```
+pentoolkit discover 192.168.1.0/24 --confirm-authorized
+pentoolkit ports 192.168.1.10 --ports 22,80,443 --confirm-authorized
+```
+Uses a separately installed Nmap with `-sn` (host discovery only), `-n`, and
+XML output. It accepts one explicit IPv4/IPv6 subnet of at most 256 addresses;
+it does not perform a port scan. The desktop Toolbox has the same action and
+asks for a second confirmation before sending probes. Install Nmap separately
+from https://nmap.org/download/; pentoolkit does not bundle it.
+
+`ports` is a separate, explicitly authorized TCP connect check on one host. It
+accepts 1-100 individual port numbers and rejects ranges, subnets, all-port
+scans, service/version probing, and scripts. Both Nmap actions prompt for
+authorization in the desktop app; the CLI requires `--confirm-authorized`.
+
 ### ctf - offline encoders / hashing / hash-ID
 ```
 python -m pentoolkit ctf encode base64 "hello"
@@ -115,6 +160,9 @@ fallback otherwise, so neither tool needs to know the other's internals.
 | `ctf.py`             | offline encoders, hashing, hash identification |
 | `assess.py`          | one-shot orchestrator -> consolidated HTML |
 | `cli.py`             | argparse front-end |
+| `gui.py`             | Windows desktop dashboard and tool controls |
+| `logmonitor.py`      | local web log indicator rules for the desktop alert monitor |
+| `discovery.py`       | optional small-subnet Nmap host discovery (no port scan) |
 
 ## Tests
 

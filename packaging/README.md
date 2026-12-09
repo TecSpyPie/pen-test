@@ -1,11 +1,19 @@
 ﻿# Packaging pentoolkit for Windows
 
-Two artefacts land in `dist\`:
+Three artefacts land in `dist\`:
 
 | File | What it is |
 |---|---|
 | `pentoolkit.exe`        | standalone single-file CLI (~9 MB). No Python needed on the target. |
+| `pentoolkit-desktop.exe` | standalone Windows desktop app with dashboard and buttons. |
 | `pentoolkit-setup.exe`  | per-user installer (~11 MB). Installs to `%LOCALAPPDATA%\Programs\pentoolkit` and adds it to the user PATH. |
+
+The installer adds Start Menu shortcuts for **pentoolkit Desktop** and
+**Command-line help**. The desktop app includes the assessment flow, all existing
+tool commands, domain/IPv4/IPv6 options, an offline CTF lab, incoming alerts
+from local or SSH-read server logs, and optional Nmap host discovery and limited
+TCP checks. Nmap is a separate install; the app does not bundle or install it.
+From a new PowerShell window, run `pentoolkit start` for the guided CLI flow.
 
 ## Rebuild from source
 
@@ -13,9 +21,9 @@ Prereqs (one-time): `python -m pip install pyinstaller` and Inno Setup 6
 (`winget install JRSoftware.InnoSetup`).
 
 ```powershell
-# 1) build the standalone exe
+# 1) build the standalone CLI and desktop app
 powershell -File packaging\build_exe.ps1
-#    -> dist\pentoolkit.exe
+#    -> dist\pentoolkit.exe and dist\pentoolkit-desktop.exe
 
 # 2) build the installer
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" packaging\pentoolkit.iss
@@ -29,6 +37,7 @@ powershell -File packaging\build_exe.ps1
 dist\pentoolkit-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
 # then open a NEW terminal so PATH refreshes:
 pentoolkit --version
+pentoolkit start
 
 # uninstall
 & "$env:LOCALAPPDATA\Programs\pentoolkit\unins000.exe" /VERYSILENT
@@ -39,8 +48,9 @@ pentoolkit --version
 - The exe excludes the `zimzilla` package to stay lean. `--zimzilla` still writes
   findings into `%ZIMZILLA_HOME%\hunts\<slug>\` using the fallback slug, which
   matches ZimZilla's own `scope_slug` for ordinary host/domain targets.
-- Build is unsigned. Windows SmartScreen may warn on first run of an unsigned exe;
-  for distribution you would code-sign both exes with an Authenticode certificate.
+- The distributed build currently has a self-signed development certificate,
+  which Windows does not trust by default. For public distribution, sign both
+  exes with a trusted Authenticode certificate and timestamp the signatures.
 - Entry point: `packaging\pentoolkit_entry.py` -> `pentoolkit.cli:main`.
 
 ## Icon
